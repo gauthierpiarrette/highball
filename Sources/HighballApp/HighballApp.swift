@@ -256,6 +256,7 @@ struct ContentView: View {
         .homeMoveAsk(state)
         .sheet(isPresented: $state.showEpicSignIn) { EpicSignInSheet() }
         .sheet(isPresented: $state.showGOGSignIn) { GOGSignInSheet() }
+        .epicGameUpdateAsk(state)
         .gogSaveConflictAsk(state)
         .gogRemovalWithoutBackupAsk(state)
         .epicRemovalWithoutCopyAsk(state)
@@ -527,6 +528,33 @@ private extension View {
             Text(GamePageCopy.updateAsk(recipe: pending.recipe, engineID: pending.engineID, canPlay: pending.play != nil))
         }
     }
+    @MainActor func epicGameUpdateAsk(_ state: AppState) -> some View {
+        self.alert(state.pendingEpicUpdate.map { String(format: L("Before playing %@"), $0.title) } ?? "",
+                   isPresented: .init(get: { state.pendingEpicUpdate != nil }, set: { if !$0 { state.pendingEpicUpdate = nil } }),
+                   presenting: state.pendingEpicUpdate) { prompt in
+            if case .available = prompt.status {
+                Button(L("Update and Play")) { state.resolveEpicUpdate(.update) }
+            } else {
+                Button(L("Try again")) { state.resolveEpicUpdate(.check) }
+            }
+            if prompt.status.canPlayInstalled {
+                Button(L("Play without updating")) { state.resolveEpicUpdate(.playInstalled) }
+            }
+            Button(L("Cancel"), role: .cancel) { state.pendingEpicUpdate = nil }
+        } message: { prompt in
+            switch prompt.status {
+            case let .available(installed, latest, true):
+                Text(String(format: L("Installed version: %@\nAvailable version: %@\n\nUpdate now or play the installed version."), installed, latest))
+            case .available:
+                Text(L("This installation has an unfinished update or needs repair. Finish the update before playing."))
+            case .unavailable(_, true):
+                Text(L("Highball couldn't check Epic for updates. Try again, or play the installed version."))
+            default:
+                Text(L("Highball couldn't check Epic for updates, and this installation needs an update or repair before it can start. Try again."))
+            }
+        }
+    }
+
     /// Epic keeps one build per game: switching to the Mac one removes the Windows one once the
     /// Mac one is in (EpicBuildSwitch), and removing the Mac one means downloading it again to play it. A GOG Mac build goes to
     /// the Trash only once the player has seen what goes.
@@ -912,6 +940,9 @@ struct LogSheet: View {
                 }
                 Text(state.busy ? state.busyTitle : (state.doneState?.title ?? L("Done"))).font(.headline)
                 Spacer()
+                if state.canSkipEpicUpdateCheck {
+                    Button(L("Play without updating")) { state.skipEpicUpdateCheck(); dismiss() }
+                }
                 Button(state.busy ? "Hide" : "Close") { dismiss() }
             }
             if !state.stage.isEmpty {

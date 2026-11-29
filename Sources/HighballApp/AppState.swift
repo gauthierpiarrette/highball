@@ -4042,7 +4042,7 @@ final class AppState {
     /// Play meanwhile finds Highball busy and starts nothing, where it used to start a second
     /// copy. A failure reaches the alert, not only the log. The game runs until nothing runs from
     /// its folder (watchEpicMacGame), a launcher's hand-over included.
-    func epicPlayMac(_ item: LibraryItem) {
+    func epicPlayMac(_ item: LibraryItem, updateAction: EpicLaunchUpdateAction = .check) {
         guard let app = item.epicAppName else { return }
         if macGameProcesses[item.id] != nil {
             fail(HighballError.failed(String(format: L("%@ is already running."), String(describing: item.title))))
@@ -4051,11 +4051,15 @@ final class AppState {
         let store = epicStore
         let game = epicOwned.first { $0.app_name == app }
         let installFolder = epicMacInstalls[app].map { URL(fileURLWithPath: $0, isDirectory: true) }
-        runBusy(String(format: L("Starting %@"), item.title), done: .handedOff) { [self] in
+        runBusy(String(format: L("Starting %@"), item.title), done: .handedOff, stop: .cancelTask(label: L("Stop"))) { [self] in
+            guard let installFolder else { throw HighballError.failed(L("This Epic game is no longer installed. Refresh the library and try again.")) }
+            guard try await epicPrepareToPlay(app, title: item.title, install: installFolder, platform: "Mac", driveC: nil,
+                                             action: updateAction, resume: { [weak self] in self?.epicPlayMac(item, updateAction: $0) }) else { return }
+            let offline = epicConnectivity.isOffline
             // Saves come down from Epic's cloud first, as for the Windows build (epicPlay), and go
             // back up once the game has ended, only when this check left both sides safe to.
             var uploadAfter = false
-            if let game, let installFolder, epicSignedIn, !epicCloudSavesOff.contains(app),
+            if let game, !offline, epicSignedIn, !epicCloudSavesOff.contains(app),
                await Task.detached(operation: { EpicSaves(store: store).supportsCloudSaves(app, mac: true) }).value {
                 stage = L("Bringing your saves down from Epic")
                 uploadAfter = try await epicSync(game, install: installFolder, in: nil, direction: .download, beforePlay: true)
@@ -4064,7 +4068,7 @@ final class AppState {
             macLaunchedAt[item.id] = Date()
             appendLog("\(item.title): opening the Mac version")
             // A fresh single-use token, after the sync (which may wait on a question).
-            let info = try await Task.detached { try store.launchInfo(app) }.value
+            let info = try await Task.detached { try store.launchInfo(app, offline: offline) }.value
             try Task.checkCancellation()
             let p = Process()
             p.executableURL = info.executable
@@ -4076,12 +4080,8 @@ final class AppState {
             }
             macGameProcesses[item.id] = p
             recordPlay(item)
-            // The install's folder, else the app legendary's launch runs from.
-            let folder = installFolder
-                ?? sequence(first: info.executable, next: { $0.pathComponents.count > 1 ? $0.deletingLastPathComponent() : nil })
-                    .first { $0.pathExtension == "app" }
-            watchEpicMacGame(p, item: item, folder: folder) { [weak self] in
-                guard uploadAfter, let game, let installFolder else { return }
+            watchEpicMacGame(p, item: item, folder: installFolder) { [weak self] in
+                guard uploadAfter, let game else { return }
                 _ = try? await self?.epicSync(game, install: installFolder, in: nil, direction: .upload, beforePlay: false)
             }
         }
@@ -4363,7 +4363,102 @@ final class AppState {
 
     /// Quitting the app stops an Epic download the way Stop does, so it never runs on alone,
     /// holding legendary's install lock with nothing on screen to stop it (highball#323).
-    func stopEpicInstall() { epicInstallControl?.stop() }
+    func stopEpicInstall() { epicInstallControl?.stop(); epicUpdateCheckControl?.stop() }
+
+    @ObservationIgnored private let epicConnectivity = EpicConnectivity()
+    @ObservationIgnored private var epicUpdateCheckControl: LegendaryControl?
+    @ObservationIgnored private var epicUpdateCheckSkipped = false
+    var canSkipEpicUpdateCheck = false
+
+    func skipEpicUpdateCheck() {
+        guard canSkipEpicUpdateCheck else { return }
+        epicUpdateCheckSkipped = true
+        canSkipEpicUpdateCheck = false
+        epicUpdateCheckControl?.stop()
+    }
+
+    enum EpicLaunchUpdateAction: Equatable { case check, update, playInstalled }
+
+    struct EpicUpdatePrompt {
+        let title: String
+        let status: EpicUpdateStatus
+        let resume: (EpicLaunchUpdateAction) -> Void
+    }
+    var pendingEpicUpdate: EpicUpdatePrompt?
+
+    func resolveEpicUpdate(_ action: EpicLaunchUpdateAction) {
+        let prompt = pendingEpicUpdate
+        pendingEpicUpdate = nil
+        prompt?.resume(action)
+    }
+
+    /// Both Epic builds check before save sync and authentication. A choice resumes the same
+    /// game and environment; choosing the installed version deliberately skips the check.
+    private func epicPrepareToPlay(_ app: String, title: String, install: URL, platform: String, driveC: URL?,
+                                   action: EpicLaunchUpdateAction,
+                                   resume: @escaping (EpicLaunchUpdateAction) -> Void) async throws -> Bool {
+        let store = epicStore
+        busyStop = .cancelTask(label: L("Stop"))
+        if action == .playInstalled {
+            guard store.canPlayInstalled(app, install: install, platform: platform) else {
+                throw HighballError.failed(L("This Epic installation needs an update or repair before it can start."))
+            }
+            return true
+        }
+        if action == .check {
+            let canPlay = store.canPlayInstalled(app, install: install, platform: platform)
+            if epicConnectivity.isOffline {
+                if canPlay {
+                    appendLog("\(title): offline, skipping the update check and cloud saves")
+                    return true
+                }
+                pendingEpicUpdate = EpicUpdatePrompt(title: title, status: .unavailable(L("This Mac is offline. Connect to finish repairing this installation."), canPlayInstalled: false), resume: resume)
+                return false
+            }
+            stage = L("Checking Epic for game updates")
+            let control = LegendaryControl(grace: 0.25)
+            epicUpdateCheckControl = control
+            epicUpdateCheckSkipped = false
+            canSkipEpicUpdateCheck = canPlay
+            defer { epicUpdateCheckControl = nil; canSkipEpicUpdateCheck = false }
+            let result = await withTaskCancellationHandler {
+                await Task.detached { store.checkForUpdate(app, install: install, platform: platform, control: control) }.value
+            } onCancel: { control.stop() }
+            try checkStopped()
+            if epicUpdateCheckSkipped {
+                guard store.canPlayInstalled(app, install: install, platform: platform) else {
+                    throw HighballError.failed(L("This Epic installation needs an update or repair before it can start."))
+                }
+                appendLog("\(title): update check skipped by the player")
+                return true
+            }
+            if result == .current { return true }
+            if case let .unavailable(why, _) = result { appendLog("\(title): update check failed (\(why))") }
+            pendingEpicUpdate = EpicUpdatePrompt(title: title, status: result, resume: resume)
+            return false
+        }
+        stage = String(format: L("Updating %@"), title)
+        let control = LegendaryControl()
+        epicInstallControl = control
+        epicDownloadTotal = nil
+        let start = Date()
+        var finished = false
+        defer {
+            if let driveC { EpicSaves.recordInstall(app: app, driveC: driveC, start: start, end: Date(), finished: finished) }
+            epicInstallControl = nil
+            busyProgress = nil; transferRate = nil; transferSamples = []
+        }
+        try await withTaskCancellationHandler {
+            try await Task.detached {
+                try store.updateForLaunch(app, install: install, platform: platform, control: control) { [self] line in
+                    Task { @MainActor in self.appendLog(line); self.reportEpicDownload(line) }
+                }
+            }.value
+        } onCancel: { control.stop() }
+        finished = true
+        try checkStopped()
+        return true
+    }
 
     // renderer nil = the bottle's own renderer (the old hardcoded .dxvk default ignored it).
     /// `throughEpicLauncherStandIn`: a Rockstar game bought on Epic (its recipe requires the
@@ -4372,7 +4467,8 @@ final class AppState {
     /// process of that name exists (highball#93). The stand-in ships in the app bundle, built
     /// from spike/epic-stub; it starts the real executable with Legendary's arguments and lives
     /// as long as the game.
-    func epicPlay(_ game: EpicStore.Game, in bottle: Bottle, renderer: Renderer? = nil, throughEpicLauncherStandIn: Bool = false) {
+    func epicPlay(_ game: EpicStore.Game, in bottle: Bottle, renderer: Renderer? = nil, throughEpicLauncherStandIn: Bool = false,
+                  updateAction: EpicLaunchUpdateAction = .check) {
         guard let engine = engine(for: bottle) else { return }
         if runningSessions.contains(where: { $0.title == game.app_title && $0.bottleName == bottle.name }) {
             fail(HighballError.failed(String(format: L("%@ is already running."), String(describing: game.app_title))))
@@ -4381,12 +4477,19 @@ final class AppState {
         let folder = epicInstalls[game.app_name].map { URL(fileURLWithPath: $0, isDirectory: true) }
         runBusy(String(format: L("Starting %@"), game.app_title), done: .handedOff, stop: .killBottle(bottle, label: L("Stop"))) { [self] in
             let store = epicStore, app = game.app_name
+            guard let folder else { throw HighballError.failed(L("This Epic game is no longer installed. Refresh the library and try again.")) }
+            guard try await epicPrepareToPlay(app, title: game.app_title, install: folder, platform: "Windows", driveC: bottle.driveC,
+                                             action: updateAction, resume: { [weak self] in
+                self?.epicPlay(game, in: bottle, renderer: renderer, throughEpicLauncherStandIn: throughEpicLauncherStandIn, updateAction: $0)
+            }) else { return }
+            busyStop = .killBottle(bottle, label: L("Stop"))
+            let offline = epicConnectivity.isOffline
             await removeMacMetadataFiles(from: folder, of: game.app_title)
             // Saves come down from Epic's cloud first, where the game keeps them there and the
             // player hasn't turned it off (EpicSaves). They go back up after the game only when
             // this check left the two sides safe to upload over.
             var uploadAfter = false
-            if epicSignedIn, !epicCloudSavesOff.contains(app), let folder,
+            if !offline, epicSignedIn, !epicCloudSavesOff.contains(app),
                await Task.detached(operation: { EpicSaves(store: store).supportsCloudSaves(app) }).value {
                 stage = L("Bringing your saves down from Epic")
                 uploadAfter = try await epicSync(game, install: folder, in: bottle, direction: .download, beforePlay: true)
@@ -4394,7 +4497,7 @@ final class AppState {
             try Task.checkCancellation()
             // A fresh single-use token, fetched off the main thread after the sync (which may
             // wait on a question) and right before launch.
-            let info = try await Task.detached { try store.launchInfo(app) }.value
+            let info = try await Task.detached { try store.launchInfo(app, offline: offline) }.value
             let runner = WineRunner(paths: paths, engine: engine, bottle: bottle)
             let box = LaunchOutcome()
             let log = logLine(box)
@@ -4436,7 +4539,7 @@ final class AppState {
             let session = GameSession(title: game.app_title, bottleName: bottle.name, appid: nil, markers: markers,
                                       renderer: (renderer ?? bottle.settings.renderer).rawValue, libraryID: "epic:\(game.app_name)",
                                       startNotice: row?.startNotice, startNoticeMinutes: row?.startNoticeMinutes)
-            if uploadAfter, let folder {
+            if uploadAfter {
                 epicSessionEnds[session.id] = { [weak self] in
                     Task { @MainActor in _ = try? await self?.epicSync(game, install: folder, in: bottle, direction: .upload, beforePlay: false) }
                 }

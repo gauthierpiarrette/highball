@@ -57,6 +57,9 @@ struct ActivityStrip: View {
                     Text(measurements(at: ctx.date))
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
                 }
+                if state.canSkipEpicUpdateCheck {
+                    Button(L("Play without updating")) { state.skipEpicUpdateCheck() }.controlSize(.small)
+                }
                 if let stop = state.busyStop {
                     Button(stop.label) { state.stopBusy() }.controlSize(.small)
                 }
