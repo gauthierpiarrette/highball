@@ -4050,16 +4050,17 @@ final class AppState {
         }
         let store = epicStore
         let game = epicOwned.first { $0.app_name == app }
-        let installFolder = epicMacInstalls[app].map { URL(fileURLWithPath: $0, isDirectory: true) }
         runBusy(String(format: L("Starting %@"), item.title), done: .handedOff, stop: .cancelTask(label: L("Stop"))) { [self] in
-            guard let installFolder else { throw HighballError.failed(L("This Epic game is no longer installed. Refresh the library and try again.")) }
-            guard try await epicPrepareToPlay(app, title: item.title, install: installFolder, platform: "Mac", driveC: nil,
-                                             action: updateAction, resume: { [weak self] in self?.epicPlayMac(item, updateAction: $0) }) else { return }
+            let installFolder = try await Task.detached { try store.macInstallForLaunch(app) }.value
+            if let installFolder {
+                guard try await epicPrepareToPlay(app, title: item.title, install: installFolder, platform: "Mac", driveC: nil,
+                                                 action: updateAction, resume: { [weak self] in self?.epicPlayMac(item, updateAction: $0) }) else { return }
+            }
             let offline = epicConnectivity.isOffline
             // Saves come down from Epic's cloud first, as for the Windows build (epicPlay), and go
             // back up once the game has ended, only when this check left both sides safe to.
             var uploadAfter = false
-            if let game, !offline, epicSignedIn, !epicCloudSavesOff.contains(app),
+            if let game, let installFolder, !offline, epicSignedIn, !epicCloudSavesOff.contains(app),
                await Task.detached(operation: { EpicSaves(store: store).supportsCloudSaves(app, mac: true) }).value {
                 stage = L("Bringing your saves down from Epic")
                 uploadAfter = try await epicSync(game, install: installFolder, in: nil, direction: .download, beforePlay: true)
@@ -4068,7 +4069,7 @@ final class AppState {
             macLaunchedAt[item.id] = Date()
             appendLog("\(item.title): opening the Mac version")
             // A fresh single-use token, after the sync (which may wait on a question).
-            let info = try await Task.detached { try store.launchInfo(app, offline: offline) }.value
+            let info = try await Task.detached { try store.macLaunchInfo(app, offline: offline) }.value
             try Task.checkCancellation()
             let p = Process()
             p.executableURL = info.executable
@@ -4080,8 +4081,12 @@ final class AppState {
             }
             macGameProcesses[item.id] = p
             recordPlay(item)
-            watchEpicMacGame(p, item: item, folder: installFolder) { [weak self] in
-                guard uploadAfter, let game else { return }
+            // Without a recorded folder, watch the app Legendary actually launches.
+            let folder = installFolder
+                ?? sequence(first: info.executable, next: { $0.pathComponents.count > 1 ? $0.deletingLastPathComponent() : nil })
+                    .first { $0.pathExtension == "app" }
+            watchEpicMacGame(p, item: item, folder: folder) { [weak self] in
+                guard uploadAfter, let game, let installFolder else { return }
                 _ = try? await self?.epicSync(game, install: installFolder, in: nil, direction: .upload, beforePlay: false)
             }
         }
@@ -5586,7 +5591,8 @@ final class AppState {
             let known = epicInstallRecords[app], store = epicStore
             return await Task.detached {
                 guard let record = known ?? (try? store.installedGames())?.first(where: { $0.app_name == app }) else { return InstalledSizes() }
-                let size = record.install_size ?? record.install_path.flatMap { DiskUsage.bytes(at: URL(fileURLWithPath: $0)) }
+                let size = store.fullInstalledSize(app)
+                    ?? record.install_path.flatMap { DiskUsage.bytes(at: URL(fileURLWithPath: $0)) } ?? record.install_size
                 return InstalledSizes(game: record.isMac ? nil : size, macGame: record.isMac ? size : nil,
                                       saves: record.save_path.flatMap { DiskUsage.bytes(at: URL(fileURLWithPath: $0)) })
             }.value

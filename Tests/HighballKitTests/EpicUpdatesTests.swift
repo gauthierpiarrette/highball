@@ -1,4 +1,5 @@
 import XCTest
+import Darwin
 @testable import HighballKit
 
 final class EpicUpdatesTests: XCTestCase {
@@ -30,10 +31,11 @@ final class EpicUpdatesTests: XCTestCase {
     }
 
     private func records(version: String = "1", platform: String = "Windows", path: String? = nil, verify: Bool = false,
-                         size: Int64 = 4096, savePath: String? = nil) throws {
+                         size: Int64 = 4096, savePath: String? = nil, tags: [String]? = nil) throws {
         var record: [String: Any] = ["app_name": "game", "install_path": path ?? install.path,
                                      "version": version, "platform": platform, "needs_verification": verify, "install_size": size]
         record["save_path"] = savePath
+        record["install_tags"] = tags
         try JSONSerialization.data(withJSONObject: ["game": record]).write(to: store.configDir.appending(path: "installed.json"))
     }
     private func assets(_ version: String, platform: String = "Windows", file: String = "assets.json") throws {
@@ -143,7 +145,8 @@ final class EpicUpdatesTests: XCTestCase {
         try mode("repair-findings")
         try store.updateForLaunch("game", install: install, platform: "Windows")
         let record = try XCTUnwrap(store.installedGames().first)
-        XCTAssertEqual(record.install_size, 12288)
+        XCTAssertEqual(record.install_size, 7, "Legendary retains its own size accounting")
+        XCTAssertEqual(store.fullInstalledSize("game"), 12288)
         XCTAssertEqual(record.save_path, saves)
     }
 
@@ -152,7 +155,105 @@ final class EpicUpdatesTests: XCTestCase {
         try store.updateForLaunch("game", install: install, platform: "Windows")
         let record = try XCTUnwrap(store.installedGames().first)
         XCTAssertEqual(record.version, "2")
-        XCTAssertEqual(record.install_size, 12288, "include unchanged files, exclude unselected language packs")
+        XCTAssertEqual(record.install_size, 7, "Highball must not rewrite Legendary's patch-size record")
+        XCTAssertEqual(store.fullInstalledSize("game"), 12288, "include unchanged files, exclude unselected language packs")
+        XCTAssertEqual(try Data(contentsOf: store.configDir.appending(path: "installed.json")),
+                       try Data(contentsOf: root.appending(path: "legendary-installed.json")),
+                       "Legendary's complete file must remain byte-for-byte unchanged after the update")
+        XCTAssertEqual(EpicStore(paths: HighballPaths(home: root)).fullInstalledSize("game"), 12288,
+                       "the display size survives reopening Highball")
+    }
+
+    func testCachedSizeCannotFollowAnotherInstallationOrSelection() throws {
+        try store.updateForLaunch("game", install: install, platform: "Windows")
+        XCTAssertEqual(store.fullInstalledSize("game"), 12288)
+        try records(version: "3", tags: [""])
+        XCTAssertNil(store.fullInstalledSize("game"))
+        try records(version: "2", platform: "Mac", tags: [""])
+        XCTAssertNil(store.fullInstalledSize("game"))
+        try records(version: "2", path: root.appending(path: "moved-game").path, tags: [""])
+        XCTAssertNil(store.fullInstalledSize("game"))
+        try records(version: "2", tags: ["", "de-DE"])
+        XCTAssertNil(store.fullInstalledSize("game"))
+        try records(version: "2", tags: [""])
+        XCTAssertEqual(store.fullInstalledSize("game"), 12288)
+        try FileManager.default.removeItem(at: store.configDir.appending(path: "installed.json"))
+        XCTAssertNil(store.fullInstalledSize("game"))
+    }
+
+    func testFailedSizeLookupDoesNotTurnACompletedUpdateIntoARepair() throws {
+        try mode("size-error")
+        try store.updateForLaunch("game", install: install, platform: "Windows")
+        XCTAssertEqual(check(), .current)
+        XCTAssertTrue(store.canPlayInstalled("game", install: install, platform: "Windows"))
+        XCTAssertNil(store.fullInstalledSize("game"))
+    }
+
+    func testFailedSizeCacheWriteDoesNotTurnACompletedUpdateIntoARepair() throws {
+        try Data().write(to: root.appending(path: "epic-install-sizes"))
+        try store.updateForLaunch("game", install: install, platform: "Windows")
+        XCTAssertEqual(check(), .current)
+        XCTAssertTrue(store.canPlayInstalled("game", install: install, platform: "Windows"))
+        XCTAssertNil(store.fullInstalledSize("game"))
+    }
+
+    func testMacLaunchResolvesTheRecordedFolderWithoutALibraryCacheEntry() throws {
+        try records(platform: "Mac")
+        XCTAssertEqual(try store.macInstallForLaunch("game")?.path, install.path)
+        XCTAssertEqual(try store.macLaunchInfo("game").executable.path,
+                       root.appending(path: "Fallback.app/Contents/MacOS/game").path)
+    }
+
+    func testMacLaunchFallsBackToLegendaryWithoutARecordedFolder() throws {
+        try records(platform: "Mac", path: root.appending(path: "old-location").path)
+        XCTAssertNil(try store.macInstallForLaunch("game"))
+        let info = try store.macLaunchInfo("game", offline: true)
+        XCTAssertEqual(info.executable.path, root.appending(path: "Fallback.app/Contents/MacOS/game").path)
+        XCTAssertTrue(try XCTUnwrap(requests().last).contains("--offline"))
+        try FileManager.default.removeItem(at: store.configDir.appending(path: "installed.json"))
+        XCTAssertNil(try store.macInstallForLaunch("game"))
+        XCTAssertNoThrow(try store.macLaunchInfo("game"))
+    }
+
+    func testMacFallbackCannotBypassVerificationOrAnUnreadableRecord() throws {
+        try records(platform: "Mac", path: root.appending(path: "old-location").path, verify: true)
+        XCTAssertNil(try store.macInstallForLaunch("game"))
+        XCTAssertThrowsError(try store.macLaunchInfo("game"))
+        try records(platform: "Windows")
+        XCTAssertThrowsError(try store.macLaunchInfo("game"))
+        try Data("invalid".utf8).write(to: store.configDir.appending(path: "installed.json"))
+        XCTAssertThrowsError(try store.macInstallForLaunch("game"))
+        XCTAssertThrowsError(try store.macLaunchInfo("game"))
+        XCTAssertTrue(try requests().isEmpty)
+    }
+
+    func testMacFallbackCannotBypassAPendingUpdateEvenWithoutARecord() throws {
+        try records(platform: "Mac")
+        try mode("fail")
+        XCTAssertThrowsError(try store.updateForLaunch("game", install: install, platform: "Mac"))
+        try FileManager.default.removeItem(at: store.configDir.appending(path: "installed.json"))
+        XCTAssertThrowsError(try store.macLaunchInfo("game"))
+        XCTAssertFalse(try requests().contains { $0.first == "launch" })
+    }
+
+    func testMacFallbackCannotBypassAnUpdateLock() throws {
+        try records(platform: "Mac")
+        let folder = store.configDir.appending(path: "highball-updates")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let fd = open(folder.appending(path: "game.json.lock").path, O_RDWR | O_CREAT, 0o600)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        guard fd >= 0 else { return }
+        defer { flock(fd, LOCK_UN); close(fd) }
+        XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+        XCTAssertThrowsError(try store.macLaunchInfo("game"))
+        XCTAssertTrue(try requests().isEmpty)
+    }
+
+    func testMacLaunchRechecksPendingStateAfterFetchingLaunchParameters() throws {
+        try records(platform: "Mac")
+        try mode("launch-pending")
+        XCTAssertThrowsError(try store.macLaunchInfo("game"))
+        XCTAssertEqual(try requests().map { $0.first }, ["launch"])
     }
 
     func testProgressAndFindingsCannotHideALaterErrorInTheSameChunk() {
@@ -265,7 +366,7 @@ final class EpicUpdatesTests: XCTestCase {
     with (home / 'requests.jsonl').open('a') as log:
         log.write(json.dumps(args) + '\n')
     mode = (home / 'mode').read_text() if (home / 'mode').exists() else ''
-    installed = json.loads((config / 'installed.json').read_text())
+    installed = json.loads((config / 'installed.json').read_text()) if (config / 'installed.json').exists() else {}
     if args[0] == 'list-installed':
         if mode == 'wait-check' and '--check-updates' in args:
             signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -277,7 +378,15 @@ final class EpicUpdatesTests: XCTestCase {
             (config / 'assets.json').write_bytes((config / 'server.json').read_bytes())
         print(json.dumps(list(installed.values())))
     elif args[0] == 'list-files':
+        if mode == 'size-error':
+            print('size lookup failed', file=sys.stderr)
+            sys.exit(1)
         print(Path(args[args.index('--manifest') + 1]).read_text())
+    elif args[0] == 'launch':
+        if mode == 'launch-pending':
+            (config / 'highball-updates').mkdir(exist_ok=True)
+            (config / 'highball-updates' / 'game.json').write_text('{}')
+        print(json.dumps({'game_directory': str(home), 'game_executable': 'Fallback.app/Contents/MacOS/game'}))
     elif args[0] == 'update':
         if mode == 'locked':
             print('[cli] CRITICAL: Failed to acquire installed data lock, only one instance of Legendary may install/import/move applications at a time.')
@@ -305,6 +414,7 @@ final class EpicUpdatesTests: XCTestCase {
         (config / 'manifests').mkdir(exist_ok=True)
         (config / 'manifests' / f'{args[1]}_{platform}_{record["version"]}.manifest').write_bytes((config / 'manifest-files.json').read_bytes())
         (config / 'installed.json').write_text(json.dumps(installed))
+        (home / 'legendary-installed.json').write_bytes((config / 'installed.json').read_bytes())
         if mode == 'repair-error':
             print('[cli] CRITICAL: Not enough available disk space!', file=sys.stderr)
         print('[cli] INFO: Finished installation process in 0.01 seconds.', file=sys.stderr)

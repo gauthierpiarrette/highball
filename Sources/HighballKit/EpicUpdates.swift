@@ -85,12 +85,62 @@ public extension EpicStore {
         guard checkForUpdate(app, install: install, platform: platform, finishingUpdate: true) == .current else {
             throw HighballError.failed("Highball couldn't confirm that the Epic update finished. Try Play again to finish the update.")
         }
-        try refreshInstalledSize(app, install: install, platform: platform)
         try FileManager.default.removeItem(at: marker)
+        // Size accounting is advisory. A completed update must not become a pending
+        // repair because listing the manifest or writing Highball's cache failed.
+        do { try refreshInstalledSize(app, install: install, platform: platform) }
+        catch { onLine?("Highball couldn't refresh the installed size: \(error.localizedDescription)") }
+    }
+
+    /// Full selected-manifest size, kept separately from Legendary's install records.
+    /// A moved, updated or differently selected installation cannot reuse an old size.
+    func fullInstalledSize(_ app: String) -> Int64? {
+        guard let record = updateRecord(app),
+              let data = try? Data(contentsOf: installedSizeFile(app)),
+              let cached = try? JSONDecoder().decode(InstalledSize.self, from: data),
+              cached.matches(record) else { return nil }
+        return cached.bytes
+    }
+
+    /// Read the current installation rather than requiring the app's library cache to
+    /// have it. With no usable path, Legendary can still resolve the launch itself.
+    func macInstallForLaunch(_ app: String) throws -> URL? {
+        guard let path = try macInstallRecord(app)?.install_path,
+              FileManager.default.fileExists(atPath: path) else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
+
+    /// The fallback must not bypass a pending update or Legendary's repair flag.
+    /// Check again after fetching launch parameters, which can take several seconds.
+    func macLaunchInfo(_ app: String, offline: Bool = false) throws -> LaunchInfo {
+        try checkMacLaunchSafety(app)
+        let info = try launchInfo(app, offline: offline)
+        try checkMacLaunchSafety(app)
+        return info
     }
 }
 
 extension EpicStore {
+    private func macInstallRecord(_ app: String) throws -> InstalledGame? {
+        let file = configDir.appending(path: "installed.json")
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        let record = try JSONDecoder().decode([String: InstalledGame].self, from: Data(contentsOf: file))[app]
+        guard record == nil || record?.isMac == true else {
+            throw HighballError.failed("Epic no longer records this game's Mac build. Refresh the library and try again.")
+        }
+        return record
+    }
+
+    private func checkMacLaunchSafety(_ app: String) throws {
+        let record = try macInstallRecord(app)
+        let pending = record?.install_path.map {
+            updatePending(app, install: URL(fileURLWithPath: $0), platform: "Mac")
+        } ?? FileManager.default.fileExists(atPath: updateMarker(app).path)
+        guard record?.needs_verification != true, !pending, !updateRunning(app) else {
+            throw HighballError.failed("This Epic installation needs an update or repair before it can start.")
+        }
+    }
+
     static func updateFailure(_ line: String, repairing: Bool) -> String? {
         // Repair findings are logged as ERROR before replacements download. Split carriage-
         // return progress lines so those findings do not hide actual installer errors.
@@ -117,11 +167,31 @@ extension EpicStore {
         let install_tags: [String]
     }
 
+    private struct InstalledSize: Codable {
+        let app: String
+        let path: String
+        let platform: String
+        let version: String
+        let tags: [String]?
+        let bytes: Int64
+
+        func matches(_ record: InstalledGame) -> Bool {
+            app == record.app_name
+                && record.install_path.map { URL(fileURLWithPath: $0).standardizedFileURL.path } == path
+                && platform == (record.platform ?? "Windows") && version == record.version
+                && tags == record.install_tags?.sorted()
+        }
+    }
+
+    private func installedSizeFile(_ app: String) -> URL {
+        paths.home.appending(path: "epic-install-sizes/\(Self.cleanFilename(app)).json")
+    }
+
     /// Legendary's SDL analysis counts the patch payload as install_size, even for a
     /// normal update. Rebuild the full selected size from the new installed manifest.
     private func refreshInstalledSize(_ app: String, install: URL, platform: String) throws {
         guard let snapshot = updateRecord(app), Self.matches(snapshot, install: install, platform: platform),
-              let manifest = installedManifest(app) else {
+              let version = snapshot.version, let manifest = installedManifest(app) else {
             throw HighballError.failed("Epic's updated installation or manifest could not be found.")
         }
         let output = try captureWithLog(Self.listFilesArguments(manifest: manifest), control: LegendaryControl(grace: 0.25), timeout: 10)
@@ -131,20 +201,14 @@ extension EpicStore {
             guard let tags, !tags.isEmpty else { return true }
             return file.install_tags.isEmpty ? tags.contains("") : !tags.isDisjoint(with: file.install_tags)
         }.reduce(Int64(0)) { $0 + $1.file_size }
-        let file = configDir.appending(path: "installed.json")
-        let fd = open(file.path + ".lock", O_RDWR | O_CREAT, 0o644)
-        guard fd >= 0 else { throw HighballError.failed("Highball couldn't lock Epic's install records.") }
-        defer { close(fd) }
-        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw HighballError.failed("Legendary is busy with another task. Try Play again.") }
-        defer { flock(fd, LOCK_UN) }
-        guard let record = updateRecord(app), Self.matches(record, install: install, platform: platform), record.version == snapshot.version else {
+        let cached = InstalledSize(app: app, path: install.standardizedFileURL.path, platform: platform,
+                                   version: version, tags: snapshot.install_tags?.sorted(), bytes: size)
+        guard let record = updateRecord(app), Self.matches(record, install: install, platform: platform), cached.matches(record) else {
             throw HighballError.failed("The Epic installation changed while its size was being refreshed. Try Play again.")
         }
-        guard var all = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any],
-              var game = all[app] as? [String: Any] else { throw HighballError.failed("Epic's install records could not be read.") }
-        game["install_size"] = size
-        all[app] = game
-        try JSONSerialization.data(withJSONObject: all, options: [.sortedKeys, .prettyPrinted]).write(to: file, options: .atomic)
+        let file = installedSizeFile(app)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(cached).write(to: file, options: .atomic)
     }
 
     private struct Asset: Decodable { let app_name: String; let build_version: String }
