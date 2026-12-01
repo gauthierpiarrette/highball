@@ -57,9 +57,10 @@ struct WindowsComponentsRow: View {
         let tweaks = AppState.tweakRecipes()
         let installed = tweaks.filter { live.settings.recipes.contains($0.id) || state.tweakIsInstalled($0, in: live) }
         let missing = tweaks.filter { r in !installed.contains { $0.id == r.id } }
-        HStack(spacing: 6) {
+        ChipFlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
             ForEach(installed, id: \.id) { r in
                 Label(r.title, systemImage: "checkmark").font(.caption.weight(.medium))
+                    .lineLimit(1)
                     .padding(.horizontal, 8).padding(.vertical, 4)
                     .background(Capsule().fill(HB.good.opacity(0.18))).foregroundStyle(HB.good)
             }
@@ -73,5 +74,37 @@ struct WindowsComponentsRow: View {
                 .menuStyle(.borderlessButton).fixedSize().disabled(state.busy)
             }
         }
+    }
+}
+
+private struct ChipFlowLayout: Layout {
+    var horizontalSpacing: CGFloat = 6
+    var verticalSpacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(proposal: proposal, subviews: subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let layout = arrange(proposal: proposal, subviews: subviews)
+        let itemProposal = ProposedViewSize(width: bounds.width, height: nil)
+        for (subview, origin) in zip(subviews, layout.origins) {
+            subview.place(
+                at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y),
+                anchor: .topLeading,
+                proposal: itemProposal
+            )
+        }
+    }
+
+    private func arrange(proposal: ProposedViewSize, subviews: Subviews) -> FlowWrap.Arrangement {
+        let itemProposal = ProposedViewSize(width: proposal.width, height: nil)
+        let sizes = subviews.map { $0.sizeThatFits(itemProposal) }
+        return FlowWrap.arrange(
+            sizes: sizes,
+            maxWidth: proposal.width,
+            horizontalSpacing: horizontalSpacing,
+            verticalSpacing: verticalSpacing
+        )
     }
 }
