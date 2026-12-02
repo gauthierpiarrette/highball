@@ -2429,7 +2429,7 @@ final class AppState {
         case .gog:
             folder = gogInstalled(item, in: bottle)?.folder
         case .pin:
-            folder = item.pinID.flatMap { id in bottle.settings.pins.first { $0.id == id } }.map { $0.executableURL(driveC: bottle.driveC).deletingLastPathComponent() }
+            folder = item.pinID.flatMap { id in bottle.settings.pins.first { $0.id == id } }.map { $0.installFolder(driveC: bottle.driveC) }
         case .battlenet:
             folder = battleNetGame(for: item, in: bottleName)?.folder
         }

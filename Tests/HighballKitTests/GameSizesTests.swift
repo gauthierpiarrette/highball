@@ -3,6 +3,62 @@ import XCTest
 
 /// How much room a game takes: the store's estimate before an install, the folders after.
 final class GameSizesTests: XCTestCase {
+    func testPinnedUnrealSizeIncludesContentAndEngineButNotOtherGames() throws {
+        let drive = FileManager.default.temporaryDirectory.appending(path: "game-size-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: drive) }
+        let root = drive.appending(path: "Games/Jedi")
+        let executable = root.appending(path: "SwGame/Binaries/Win64/Jedi.exe")
+        for (path, count) in [("SwGame/Binaries/Win64/Jedi.exe", 10_000), ("SwGame/Content/Paks/content.pak", 200_000), ("Engine/Binaries/engine.dll", 50_000)] {
+            let file = root.appending(path: path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(count: count).write(to: file)
+        }
+        let other = drive.appending(path: "Games/Other/other.pak")
+        try FileManager.default.createDirectory(at: other.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(count: 500_000).write(to: other)
+        let pin = Pin(name: "Jedi", path: Pin.storagePath(for: executable, driveC: drive))
+        let folder = pin.installFolder(driveC: drive)
+        XCTAssertEqual(folder.path, root.path)
+        XCTAssertEqual(DiskUsage.bytes(at: folder), DiskUsage.bytes(at: root))
+        XCTAssertGreaterThan(try XCTUnwrap(DiskUsage.bytes(at: folder)), try XCTUnwrap(DiskUsage.bytes(at: executable.deletingLastPathComponent())))
+        XCTAssertLessThan(try XCTUnwrap(DiskUsage.bytes(at: folder)), try XCTUnwrap(DiskUsage.bytes(at: drive.appending(path: "Games"))))
+    }
+
+    func testPinnedFolderRequiresUnrealMarkersAndSupportsWin32AndAbsolutePaths() throws {
+        let drive = FileManager.default.temporaryDirectory.appending(path: "game-folders-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: drive) }
+        let root = drive.appending(path: "Games/Unreal")
+        let executable = root.appending(path: "Project/Binaries/Win32/Game.exe")
+        let pin = Pin(name: "Unreal", path: executable.path)
+        let leaf = executable.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: leaf, withIntermediateDirectories: true)
+        XCTAssertEqual(pin.installFolder(driveC: drive), leaf)
+        try FileManager.default.createDirectory(at: root.appending(path: "Project/Content"), withIntermediateDirectories: true)
+        XCTAssertEqual(pin.installFolder(driveC: drive), leaf, "Binaries alone must not identify an install root")
+        try Data().write(to: root.appending(path: "Engine"))
+        XCTAssertEqual(pin.installFolder(driveC: drive), leaf, "markers must be directories")
+        try FileManager.default.removeItem(at: root.appending(path: "Engine"))
+        try FileManager.default.createDirectory(at: root.appending(path: "Engine"), withIntermediateDirectories: true)
+        XCTAssertEqual(pin.installFolder(driveC: drive).path, root.path)
+        let plain = Pin(name: "Plain", path: "Games/Plain/bin/Game.exe")
+        XCTAssertEqual(plain.installFolder(driveC: drive).path, drive.appending(path: "Games/Plain/bin").path)
+    }
+
+    func testPinnedFolderNeverExpandsToTheWindowsDrive() throws {
+        let drive = FileManager.default.temporaryDirectory.appending(path: "drive-size-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: drive) }
+        for folder in ["Project/Content", "Engine", "Project/Binaries/Win64"] {
+            try FileManager.default.createDirectory(at: drive.appending(path: folder), withIntermediateDirectories: true)
+        }
+        let pin = Pin(name: "Program", path: "Project/Binaries/Win64/Game.exe")
+        XCTAssertEqual(pin.installFolder(driveC: drive).path, drive.appending(path: "Project/Binaries/Win64").path)
+
+        let alias = drive.appending(path: "alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: drive)
+        let aliased = Pin(name: "Program", path: alias.appending(path: pin.path).path)
+        XCTAssertEqual(aliased.installFolder(driveC: drive).lastPathComponent, "Win64")
+    }
+
     func testFolderSizeCountsFilesAndNotLinks() throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: "size-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
