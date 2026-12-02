@@ -722,6 +722,8 @@ extension RegressionTests {
             client.environment = ["WINEPREFIX": prefix.path]
             client.currentDirectoryURL = directory
             try client.run()
+            usleep(200_000)
+            guard client.isRunning else { throw XCTSkip("the re-signed copy of sleep does not run on this host") }
             return client
         }
 
