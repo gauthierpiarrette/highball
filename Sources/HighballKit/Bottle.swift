@@ -591,7 +591,7 @@ public struct BottleSettings: Codable, Sendable {
     }
 
     /// Legacy key for migrating pre-dpiScale bottles that stored `retinaMode`.
-    private enum LegacyCodingKeys: String, CodingKey { case retinaMode }
+    fileprivate enum LegacyCodingKeys: String, CodingKey { case retinaMode }
 }
 
 public struct Bottle: Sendable {
@@ -607,17 +607,36 @@ public struct Bottle: Sendable {
         self.settings = settings
     }
 
-    public static func load(_ url: URL) throws -> Bottle {
+    private static func readableSettingsURL(in url: URL) -> URL {
         let modern = url.appending(path: "bottle.json")
-        let legacy = url.appending(path: "gin.json")
-        let file = FileManager.default.fileExists(atPath: modern.path) ? modern : legacy
-        let data = try Data(contentsOf: file)
+        return FileManager.default.fileExists(atPath: modern.path) ? modern : url.appending(path: "gin.json")
+    }
+
+    public static func load(_ url: URL) throws -> Bottle {
+        let data = try Data(contentsOf: readableSettingsURL(in: url))
         let settings = try JSONDecoder.highball.decode(BottleSettings.self, from: data)
         return Bottle(url: url, settings: settings)
     }
 
     public func save() throws {
-        try JSONEncoder.highball.encode(settings).write(to: settingsURL, options: .atomic)
+        var data = try JSONEncoder.highball.encode(settings)
+        let source = Self.readableSettingsURL(in: url)
+        if FileManager.default.fileExists(atPath: source.path) {
+            guard let previous = try JSONSerialization.jsonObject(with: Data(contentsOf: source)) as? [String: Any] else {
+                throw HighballError.invalid("Expected a JSON object in \(source.lastPathComponent)")
+            }
+            // Carry over only keys this version doesn't own. A cleared optional or migrated key stays gone.
+            let extra = previous.filter { BottleSettings.CodingKeys(rawValue: $0.key) == nil &&
+                BottleSettings.LegacyCodingKeys(rawValue: $0.key) == nil }
+            if !extra.isEmpty {
+                guard var current = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    throw HighballError.invalid("Expected bottle settings to encode as a JSON object")
+                }
+                current.merge(extra) { known, _ in known }
+                data = try JSONSerialization.data(withJSONObject: current, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+            }
+        }
+        try data.write(to: settingsURL, options: .atomic)
     }
 
     /// Environment for running something in this bottle: engine base + bottle settings + renderer + extras.
