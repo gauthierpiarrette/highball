@@ -1,157 +1,103 @@
 import SwiftUI
 import HighballKit
 
-/// A single full-size image and lazy thumbnails: no web view, video player, or slideshow timer.
 struct GameMediaGallery: View {
     @Environment(AppState.self) private var state
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let item: LibraryItem
     let details: SteamGameDetails?
     let width: CGFloat
-    @Binding var selectedURL: URL?
-    @Binding var choseImage: Bool
-    @State private var coverDropTargeted = false
-    @FocusState private var galleryFocused: Bool
+    @State private var selectedIndex: Int?
+    @State private var openedPreviews: [Preview] = []
+    @State private var dropTargeted = false
 
-    private var screenshots: [SteamGameDetails.Screenshot] { details?.screenshots ?? [] }
-    private var customCover: NSImage? {
-        guard let url = state.coverStore.coverURL(for: item.id) else { return nil }
-        return NSImage(contentsOf: url)
+    private struct Preview {
+        let label: String
+        let thumbnail: [URL?]
+        let full: [URL?]
+        var local: URL? = nil
     }
-    private var artworkURL: URL? { item.artworkWide ?? details?.header ?? item.artworkTall }
-    private var selection: Int { selectedURL.flatMap { url in screenshots.firstIndex { $0.full == url }.map { $0 + 1 } } ?? 0 }
+
+    private var previews: [Preview] {
+        let screenshots = details?.screenshots ?? []
+        var media = screenshots.enumerated().map { index, image in
+            Preview(label: String(format: L("Screenshot %d"), index + 1),
+                    thumbnail: [image.thumbnail], full: [image.full])
+        }
+        let custom = state.coverStore.coverURL(for: item.id)
+        let artwork = [item.artworkHero, details?.header, item.artworkWide, item.artworkTall]
+        if (media.isEmpty || custom != nil), custom != nil || artwork.contains(where: { $0 != nil }) {
+            media.append(Preview(label: L("Game artwork"), thumbnail: artwork, full: artwork, local: custom))
+        }
+        return media
+    }
 
     var body: some View {
-        VStack(spacing: 12) {
-            Color.black.opacity(0.24)
-                .frame(height: width * 9 / 16)
-                .overlay {
-                    GalleryImage(url: selectedURL ?? artworkURL, local: selectedURL == nil ? customCover : nil)
-                        .id("\(selectedURL?.absoluteString ?? "cover")-\(state.coverVersion)")
-                        .transition(.opacity)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(selectedURL == nil ? L("Game artwork") : String(format: L("Screenshot %d"), selection))
-                }
-                .overlay(alignment: .bottomTrailing) {
-                    if !screenshots.isEmpty {
-                        HStack(spacing: 10) {
-                            Button { select((selection + screenshots.count) % (screenshots.count + 1)) } label: {
-                                Image(systemName: "chevron.left").frame(width: 44, height: 44).contentShape(Rectangle())
-                            }.accessibilityLabel(L("Previous image"))
-                            Text("\(selection + 1) / \(screenshots.count + 1)").font(.caption.monospacedDigit())
-                            Button { select((selection + 1) % (screenshots.count + 1)) } label: {
-                                Image(systemName: "chevron.right").frame(width: 44, height: 44).contentShape(Rectangle())
-                            }.accessibilityLabel(L("Next image"))
+        let previews = previews
+        if !previews.isEmpty {
+            let cardWidth = previews.count == 1 ? min(width, 630) : min(width * 0.62, 900)
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 12) {
+                    ForEach(previews.indices, id: \.self) { index in
+                        let preview = previews[index]
+                        Button {
+                            openedPreviews = previews
+                            selectedIndex = index
+                        } label: {
+                            GameArtwork(urls: preview.thumbnail, fallback: "photo",
+                                        localOverride: preview.local, coverVersion: state.coverVersion)
+                                .frame(width: cardWidth, height: cardWidth * 9 / 16)
+                                .clipShape(.rect(cornerRadius: 10))
                         }
-                        .buttonStyle(.plain).foregroundStyle(.white)
-                        .padding(4).padding(.horizontal, 4)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .padding(14)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(preview.label)
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12)
-                    .stroke(coverDropTargeted ? HB.amber : HB.cardStroke, lineWidth: coverDropTargeted ? 2 : 1))
-                .onDrop(of: [.image], isTargeted: $coverDropTargeted) { providers in
-                    let accepted = state.acceptCoverDrop(providers, for: item)
-                    if accepted { selectedURL = nil; choseImage = true }
-                    return accepted
+                .scrollTargetLayout()
+                .padding(.bottom, 4)
+            }
+            .scrollTargetBehavior(.viewAligned)
+            .overlay {
+                if dropTargeted {
+                    RoundedRectangle(cornerRadius: 10).strokeBorder(Color.accentColor, lineWidth: 2)
+                        .allowsHitTesting(false)
                 }
-
-            if !screenshots.isEmpty {
-                ScrollViewReader { scroll in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(spacing: 10) {
-                            thumbnail(index: 0, url: artworkURL, local: customCover)
-                            ForEach(Array(screenshots.enumerated()), id: \.element.full) { index, screenshot in
-                                thumbnail(index: index + 1, url: screenshot.thumbnail)
-                            }
-                        }.padding(2)
-                    }
-                    .frame(height: 76)
-                    .onChange(of: selection) { _, index in
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { scroll.scrollTo(index, anchor: .center) }
-                    }
+            }
+            .onDrop(of: [.image], isTargeted: $dropTargeted) { state.acceptCoverDrop($0, for: item) }
+            .sheet(isPresented: Binding(get: { selectedIndex != nil }, set: { if !$0 { selectedIndex = nil } })) {
+                if let selectedIndex, openedPreviews.indices.contains(selectedIndex) {
+                    previewWindow(openedPreviews, index: selectedIndex)
                 }
             }
         }
-        .focusable()
-        .focused($galleryFocused)
-        .onKeyPress(.leftArrow) {
-            guard !screenshots.isEmpty else { return .ignored }
-            select((selection + screenshots.count) % (screenshots.count + 1))
-            return .handled
-        }
-        .onKeyPress(.rightArrow) {
-            guard !screenshots.isEmpty else { return .ignored }
-            select((selection + 1) % (screenshots.count + 1))
-            return .handled
-        }
-        .onAppear { pickInitialImage() }
-        .onChange(of: details?.appID) { _, _ in
-            pickInitialImage()
-        }
-        .onChange(of: state.coverVersion) { _, _ in selectedURL = nil; choseImage = true }
     }
 
-    private func pickInitialImage() {
-        if !choseImage, customCover == nil { selectedURL = screenshots.first?.full }
-    }
-
-    private func thumbnail(index: Int, url: URL?, local: NSImage? = nil) -> some View {
-        Button { select(index) } label: {
-            Color.black.opacity(0.24)
-                .frame(width: 128, height: 72)
-                .overlay { GalleryImage(url: url, local: local, thumbnail: true) }
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(index == selection ? HB.amber : HB.cardStroke, lineWidth: index == selection ? 2 : 1))
-        }
-        .buttonStyle(.plain)
-        .id(index)
-        .accessibilityLabel(index == 0 ? L("Game artwork") : String(format: L("Screenshot %d"), index))
-        .accessibilityAddTraits(index == selection ? .isSelected : [])
-    }
-
-    private func select(_ index: Int) {
-        choseImage = true
-        galleryFocused = true
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
-            selectedURL = index == 0 ? nil : screenshots[index - 1].full
-        }
-    }
-}
-
-private struct GalleryImage: View {
-    let url: URL?
-    var local: NSImage? = nil
-    var thumbnail = false
-    @State private var remoteImage: NSImage?
-    @State private var loading = true
-
-    var body: some View {
-        if let local = local ?? url.flatMap({ $0.isFileURL ? NSImage(contentsOf: $0) : nil }) {
-            Image(nsImage: local).resizable().scaledToFit()
-        } else if let url {
-            Group {
-                if let remoteImage { Image(nsImage: remoteImage).resizable().scaledToFit() }
-                else if loading, !thumbnail { ProgressView().controlSize(.small) }
-                else { placeholder }
+    private func previewWindow(_ previews: [Preview], index: Int) -> some View {
+        let preview = previews[index]
+        let previewWidth = max(420, min(width, 900))
+        return VStack(spacing: 12) {
+            GameArtwork(urls: preview.full, fallback: "photo", contentMode: .fit,
+                        localOverride: preview.local, coverVersion: state.coverVersion)
+                .frame(width: previewWidth, height: previewWidth * 9 / 16)
+                .clipShape(.rect(cornerRadius: 8))
+                .id(index)
+            HStack {
+                Text(preview.label).foregroundStyle(.secondary)
+                Spacer()
+                if previews.count > 1 {
+                    Button { selectedIndex = max(0, index - 1) } label: {
+                        Label(L("Previous image"), systemImage: "chevron.left").labelStyle(.iconOnly)
+                    }
+                    .disabled(index == 0)
+                    .keyboardShortcut(.leftArrow, modifiers: [])
+                    Button { selectedIndex = min(previews.count - 1, index + 1) } label: {
+                        Label(L("Next image"), systemImage: "chevron.right").labelStyle(.iconOnly)
+                    }
+                    .disabled(index == previews.count - 1)
+                    .keyboardShortcut(.rightArrow, modifiers: [])
+                }
+                Button(L("Done")) { selectedIndex = nil }.keyboardShortcut(.cancelAction)
             }
-            .task(id: url) {
-                remoteImage = nil
-                loading = true
-                let image = await CachedGalleryImageLoader.shared.image(at: url)
-                guard !Task.isCancelled else { return }
-                remoteImage = image
-                loading = false
-            }
-        } else { placeholder }
-    }
-
-    private var placeholder: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "gamecontroller").font(thumbnail ? .body : .system(size: 40, weight: .light))
-            if !thumbnail { Text(L("No image available")).font(.callout) }
-        }.foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .padding(16)
     }
 }

@@ -18,8 +18,6 @@ struct HighballApp: App {
                 // window per link, one per Mac-app stub started (issue #53).
                 .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
                 .environment(state)
-                .tint(HB.amber)
-                .preferredColorScheme(.dark)
                 .frame(minWidth: 820, minHeight: 560)
                 .onAppear { state.refresh(); state.sweepTrash(); delegate.appState = state }
                 .onOpenURL { url in state.open(url: url) }
@@ -36,6 +34,7 @@ struct HighballApp: App {
         }
         .windowResizability(.contentSize)
         .commands {
+            SidebarCommands()
             CommandGroup(after: .newItem) {
                 if let bottle = state.defaultSteamBottle {
                     Button(state.steamLauncherTitle(in: bottle)) { state.showSteam(in: bottle) }
@@ -64,7 +63,14 @@ struct HighballApp: App {
                 }
             }
         }
-        Settings { SettingsView().environment(state).preferredColorScheme(.dark) }
+        WindowGroup(L("Game settings"), id: GameSettingsWindow.sceneID, for: String.self) { $itemID in
+            GameSettingsWindow(itemID: itemID).environment(state)
+        }
+        .defaultSize(width: 600, height: 560)
+        .commandsRemoved()
+        .handlesExternalEvents(matching: [])
+
+        Settings { SettingsView().environment(state) }
     }
 }
 
@@ -165,10 +171,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // The UI is dark by design (preferredColorScheme), but AppKit chrome (scroll bars,
-        // alerts, menus, open panels) follows the window appearance, which stayed light on a
-        // light-mode Mac: a pale scroll bar down a dark library. One appearance for everything.
-        NSApp.appearance = NSAppearance(named: .darkAqua)
         // Works as a bare SwiftPM executable during development: give it a real UI presence.
         // A bundled app is activated by macOS on its own; forcing it here would also drag
         // Highball in front of a game a Mac-app stub just started with `open -g` (issue #53).
@@ -210,7 +212,11 @@ struct ContentView: View {
     #if DEBUG
     @Environment(\.openSettings) private var openSettings
     #endif
-    @State private var showAddGames = false
+    @State private var selection: Destination? = .home
+
+    private enum Destination: Hashable {
+        case home, library, store, game(String)
+    }
 
     /// Where a dropped or chosen program runs: the environment page it came from, else the default.
     private var runTarget: Bottle? {
@@ -222,7 +228,7 @@ struct ContentView: View {
         screen
         // Everything that takes time lives on one strip at the bottom, never modal (UX plan 0.5).
         .safeAreaInset(edge: .bottom, spacing: 0) { ActivityStrip() }
-        // A Windows program dropped anywhere on the window, or picked from Add games and ⌘O,
+        // A Windows program dropped anywhere on the window, or picked from Store or with ⌘O,
         // runs in the environment it was dropped on, else the default one.
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             guard let provider = providers.first else { return false }
@@ -241,27 +247,10 @@ struct ContentView: View {
             return true
         }
         .runDroppedDialog(state, target: runTarget)
-        .sheet(isPresented: $state.showLog) { LogSheet() }
-        .sheet(isPresented: $state.showGPTKLicense) { GPTKLicenseSheet() }
-        .d3dMetalAsk(state)
-        .engineAsk(state)
-        .updateAsk(state)
-        .previewAsk(state)
-        .previewMoveAsk(state)
-        .macOSAsk(state)
-        .uninstallAsk(state)
-        .macVersionAsks(state)
-        .rendererTrialAsk(state)
-        .modesetTrialAsk(state)
         .homeMoveAsk(state)
-        .sheet(isPresented: $state.showEpicSignIn) { EpicSignInSheet() }
-        .sheet(isPresented: $state.showGOGSignIn) { GOGSignInSheet() }
-        .gogSaveConflictAsk(state)
-        .gogRemovalWithoutBackupAsk(state)
-        .epicRemovalWithoutCopyAsk(state)
-        .gogPutBackSavesAsk(state)
-        .epicPutBackSavesAsk(state)
-        .sheet(item: $state.engineTransition) { t in EngineTransitionSheet(transition: t) }
+        .background {
+            if state.gameSettingsPresenter == nil { Color.clear.gameActionPrompts(state) }
+        }
         #if DEBUG
         // Screenshot runs only: HB_SHOW_ENGINE_SWITCH="<environment>><engine id>" opens the switch
         // page at launch, since a script cannot click through Settings; a trailing "!" also starts
@@ -325,14 +314,9 @@ struct ContentView: View {
             debugNote(state.paths.logs, "HB_DEBUG_PLAY \(id): no such tile among \(state.libraryItems.count)")
         }
         #endif
-        .errorAlert(state)
-        .sheet(isPresented: Binding(get: { state.showErrorDetails }, set: { state.showErrorDetails = $0 })) {
-            ErrorDetailsSheet(text: state.errorDetailsText)
-        }
-        .crashAlert(state, title: crashTitle)
     }
 
-    /// The window itself: the unplugged-drive screen, onboarding, or the library.
+    /// The window itself: the unplugged-drive screen, onboarding, or the main navigation.
     @ViewBuilder private var screen: some View {
         if let missing = state.homeUnavailable {
             VStack(spacing: 14) {
@@ -348,57 +332,106 @@ struct ContentView: View {
         } else if state.needsOnboarding {
             OnboardingView()
         } else {
-            // One library, full width (UX plan Phase 1): no sidebar, no bottles in the way.
-            // Environments and the engine live in Settings (⌘,).
+            mainNavigation
+        }
+    }
+
+    private var mainNavigation: some View {
+        let visible = LibraryIndex.visible(state.libraryItems, hidden: state.hiddenItems, showingHidden: false)
+        // Standalone program pins still live in the Library grid under Programs.
+        let games = LibraryIndex.installedForHome(visible.filter { $0.source != .pin }, title: state.displayTitle)
+        return NavigationSplitView {
+            List(selection: $selection) {
+                Label(L("Home"), systemImage: "house").tag(Destination.home)
+                Label(L("Library"), systemImage: "square.grid.2x2").tag(Destination.library)
+                Label(L("Store"), systemImage: "bag").tag(Destination.store)
+                if !games.isEmpty {
+                    Section(L("Library")) {
+                        ForEach(games) { game in
+                            Label {
+                                Text(state.displayTitle(game))
+                            } icon: {
+                                GameIcon(game: game, size: 22)
+                            }
+                                .lineLimit(1)
+                                .tag(Destination.game(game.id))
+                        }
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+            .navigationSplitViewColumnWidth(min: 140, ideal: 200)
+        } detail: {
             NavigationStack {
-                LibraryView()
-                    .navigationDestination(isPresented: $showAddGames) { AddGamesView() }
+                destinationView(games: games)
                     .navigationDestination(for: EnvironmentSettingsDestination.self) { destination in
                         if let bottle = state.bottles.first(where: { $0.name == destination.name }) {
                             EnvironmentSettingsPage(bottle: bottle)
                         }
                     }
-                    .toolbar {
-                        ToolbarItemGroup(placement: .primaryAction) {
-                            if !showAddGames {
-                                if let bottle = state.defaultSteamBottle {
-                                    if state.otherSteamBottles.isEmpty {
-                                        Button(state.steamLauncherTitle(in: bottle)) { state.showSteam(in: bottle) }
-                                            .disabled(state.busy)
-                                            .help(state.steamLauncherTitle(in: bottle))
-                                    } else {
-                                        // A click opens the default environment's Steam as before, the arrow lists the others.
-                                        Menu {
-                                            ForEach(state.otherSteamBottles, id: \.name) { b in
-                                                Button(b.name) { state.showSteam(in: b) }
-                                            }
-                                        } label: {
-                                            Text(state.steamLauncherTitle(in: bottle))
-                                        } primaryAction: {
-                                            state.showSteam(in: bottle)
-                                        }
-                                        .disabled(state.busy)
-                                        .help(String(format: L("%@ in '%@'. The arrow opens Steam in another environment."), state.steamLauncherTitle(in: bottle), bottle.name))
-                                    }
-                                }
-                                Button { showAddGames = true } label: {
-                                    Label(L("Add games"), systemImage: "plus")
-                                }
-                                .disabled(state.busy || state.bottles.isEmpty)
-                            }
-                        }
-                        ToolbarItem(placement: .automatic) {
-                            if !showAddGames {
-                                SettingsLink { Label(L("Settings"), systemImage: "gearshape") }
-                            }
-                        }
-                    }
+            }
+            // Switching sidebar destinations starts a fresh detail stack. Reordering the
+            // sidebar keeps this identity, so playing the selected game doesn't reset its page.
+            .id(selection)
+        }
+        .onChange(of: games.map(\.id)) { _, ids in
+            if case let .game(id) = selection, !ids.contains(id) {
+                selection = .library
             }
         }
     }
-    private var crashTitle: String {
-        guard let s = state.crashSuggestion else { return "" }
-        return s.seconds < 2 ? String(format: L("%@ quit right away"), s.program) : String(format: L("%@ quit after %d seconds"), s.program, s.seconds)
+
+    @ViewBuilder private func destinationView(games: [LibraryItem]) -> some View {
+        switch selection ?? .home {
+        case .home:
+            LibraryView(isHome: true)
+        case .library:
+            LibraryView(isHome: false)
+        case .store:
+            AddGamesView()
+        case .game(let id):
+            if let game = games.first(where: { $0.id == id }) {
+                GameDetailView(passedItem: game)
+            } else {
+                LibraryView(isHome: false)
+            }
+        }
+    }
+
+}
+
+extension View {
+    /// Only the window handling game actions mounts these prompts, so a sheet never opens twice.
+    @MainActor func gameActionPrompts(_ state: AppState) -> some View {
+        @Bindable var state = state
+        let crashTitle = state.crashSuggestion.map { crash in
+            crash.seconds < 2 ? String(format: L("%@ quit right away"), crash.program)
+                : String(format: L("%@ quit after %d seconds"), crash.program, crash.seconds)
+        } ?? ""
+        return self
+            .sheet(isPresented: $state.showLog) { LogSheet() }
+            .sheet(isPresented: $state.showGPTKLicense) { GPTKLicenseSheet() }
+            .d3dMetalAsk(state)
+            .engineAsk(state)
+            .updateAsk(state)
+            .previewAsk(state)
+            .previewMoveAsk(state)
+            .macOSAsk(state)
+            .uninstallAsk(state)
+            .macVersionAsks(state)
+            .rendererTrialAsk(state)
+            .modesetTrialAsk(state)
+            .sheet(isPresented: $state.showEpicSignIn) { EpicSignInSheet() }
+            .sheet(isPresented: $state.showGOGSignIn) { GOGSignInSheet() }
+            .gogSaveConflictAsk(state)
+            .gogRemovalWithoutBackupAsk(state)
+            .epicRemovalWithoutCopyAsk(state)
+            .gogPutBackSavesAsk(state)
+            .epicPutBackSavesAsk(state)
+            .sheet(item: $state.engineTransition) { EngineTransitionSheet(transition: $0) }
+            .errorAlert(state)
+            .sheet(isPresented: $state.showErrorDetails) { ErrorDetailsSheet(text: state.errorDetailsText) }
+            .crashAlert(state, title: crashTitle)
     }
 }
 
@@ -901,6 +934,7 @@ struct RunProgramSheet: View {
 struct LogSheet: View {
     @Environment(AppState.self) private var state
     @Environment(\.dismiss) private var dismiss
+    @State private var showDetails = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -946,7 +980,7 @@ struct LogSheet: View {
                 Button(ctaTitle) { dismiss(); done.cta?() }
                     .buttonStyle(.borderedProminent)
             }
-            DisclosureGroup(L("Details")) {
+            DisclosureGroup(isExpanded: $showDetails) {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 1) {
@@ -961,6 +995,8 @@ struct LogSheet: View {
                     .frame(height: 240)
                     .background(.quaternary.opacity(0.4))
                 }
+            } label: {
+                ClickableDisclosureLabel(title: L("Details"), isExpanded: $showDetails)
             }
             .frame(width: 620)
         }

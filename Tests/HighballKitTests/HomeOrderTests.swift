@@ -1,8 +1,7 @@
 import XCTest
 @testable import HighballKit
 
-/// The Home row (highball#252): installed games only, the ones played most recently first, then
-/// the rest by title. Owned-but-not-installed games stay in the grid.
+/// The Home shelf and sidebar put installed games with play history first, then the rest by title.
 final class HomeOrderTests: XCTestCase {
     private func item(_ title: String, installed: Bool, played: Date? = nil) -> HighballKit.LibraryItem {
         HighballKit.LibraryItem(source: .steam, id: "steam:\(title.hashValue)", title: title, bottleName: installed ? "Games" : nil,
@@ -24,5 +23,20 @@ final class HomeOrderTests: XCTestCase {
 
     func testNothingInstalledMeansAnEmptyRow() {
         XCTAssertTrue(LibraryIndex.installedForHome([item("Owned only", installed: false)]).isEmpty)
+    }
+
+    func testPlayingAnInstalledGameMovesItAheadOfOlderPlaysAndUnplayedGames() {
+        let earlier = Date(timeIntervalSince1970: 1)
+        let later = Date(timeIntervalSince1970: 2)
+        let older = item("Portal", installed: true, played: earlier)
+        let unplayed = item("Quake", installed: true)
+        let mac = HighballKit.LibraryItem(source: .gog, id: "gog:1", title: "Zed", bottleName: nil,
+                                          installed: false, installedOnMac: true)
+        let title: (HighballKit.LibraryItem) -> String = { $0.id == mac.id ? "Alpha" : $0.title }
+        XCTAssertEqual(LibraryIndex.installedForHome([unplayed, older, mac, item("Hades", installed: true)], title: title).map(\.title),
+                       ["Portal", "Zed", "Hades", "Quake"])
+        XCTAssertEqual(LibraryIndex.installedForHome([unplayed, older, mac, item("Hades", installed: true, played: later)],
+                                                     title: title).map(\.title),
+                       ["Hades", "Portal", "Zed", "Quake"])
     }
 }

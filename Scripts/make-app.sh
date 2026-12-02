@@ -7,6 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 CONFIG="${1:-release}"
 VERSION="${2:-0.0.0-dev}"
+MIN_MACOS=14.0
 FEED_URL="https://raw.githubusercontent.com/gauthierpiarrette/highball/main/appcast.xml"
 ED_PUBLIC_KEY="lntI8A+HC5Wo6xb4dZNQ6IYteI771cNybU8XNXmvMd8="
 
@@ -17,7 +18,11 @@ python3 Scripts/audit-localization.py
 # that reads it runs on the builder's Mac and crashes at launch everywhere else (PR #230,
 # 2026-10-01). App resources go through Bundle.main, from the files this script copies.
 if grep -rq "Bundle\.module" Sources/HighballApp; then echo "error: Sources/HighballApp reads Bundle.module; use Bundle.main and copy the file here" >&2; exit 1; fi
-swift build -c "$CONFIG" --product HighballApp
+# Swift Build can stamp the deployment target as the linked SDK. macOS uses the SDK
+# field to decide whether to apply compatibility styling to the window and controls.
+MACOS_SDK_VERSION=$(xcrun --sdk macosx --show-sdk-version)
+swift build -c "$CONFIG" --product HighballApp \
+  -Xlinker -platform_version -Xlinker macos -Xlinker "$MIN_MACOS" -Xlinker "$MACOS_SDK_VERSION"
 APP=dist/Highball.app
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 BIN_DIR=$(swift build -c "$CONFIG" --show-bin-path)
@@ -98,6 +103,9 @@ cp spike/engine-manifest.json "$APP/Contents/Resources/engine-manifest.json"
 # Other engines the app can offer (previous ones for rollback, candidates for Advanced).
 if ls spike/engines/*.json >/dev/null 2>&1; then mkdir -p "$APP/Contents/Resources/engines"; cp spike/engines/*.json "$APP/Contents/Resources/engines/"; fi
 cp spike/d3dmetal-license.txt "$APP/Contents/Resources/d3dmetal-license.txt"
+# White brand marks for the Store rows when the Mac app's own icon is not installed.
+mkdir -p "$APP/Contents/Resources/StoreIcons"
+cp Resources/StoreIcons/*.svg "$APP/Contents/Resources/StoreIcons/"
 # cabextract for winetricks (the core fonts tweak needs it and macOS has none, highball#96), built
 # from its pinned source by spike/tools/build-cabextract.sh, GPL-3.0-or-later, licence shipped beside it.
 spike/tools/build-cabextract.sh >/dev/null 2>&1 || { echo "error: could not build cabextract (spike/tools/build-cabextract.sh)" >&2; exit 1; }
@@ -156,7 +164,7 @@ if [ -d "$DBDIR" ]; then mkdir -p "$APP/Contents/Resources/db-games"; cp "$DBDIR
 # macOS 27 this icon draws the same without it (2026-10-19).
 cp Resources/AppIcon.icns Resources/AppIcon.png "$APP/Contents/Resources/"
 ICONTMP=$(mktemp -d)
-if xcrun actool "$PWD/Resources/AppIcon.icon" --compile "$ICONTMP" --platform macosx --minimum-deployment-target 14.0 \
+if xcrun actool "$PWD/Resources/AppIcon.icon" --compile "$ICONTMP" --platform macosx --minimum-deployment-target "$MIN_MACOS" \
      --app-icon AppIcon --output-partial-info-plist "$ICONTMP/partial.plist" >"$ICONTMP/actool.log" 2>&1 && [ -f "$ICONTMP/Assets.car" ]; then
   cp "$ICONTMP/Assets.car" "$APP/Contents/Resources/"
 elif [ "$CONFIG" = release ]; then
@@ -180,7 +188,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>${VERSION}</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleIconName</key><string>AppIcon</string>
-  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSMinimumSystemVersion</key><string>${MIN_MACOS}</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>SUFeedURL</key><string>${FEED_URL}</string>
   <key>SUPublicEDKey</key><string>${ED_PUBLIC_KEY}</string>

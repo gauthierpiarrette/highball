@@ -8,12 +8,20 @@ import UniformTypeIdentifiers
 enum HB {
     static let amber = Color(red: 0.86, green: 0.62, blue: 0.28)
     static let amberDeep = Color(red: 0.63, green: 0.40, blue: 0.11)
-    static let ground = Color(red: 0.086, green: 0.070, blue: 0.048)
-    static let card = Color.white.opacity(0.055)
-    static let cardStroke = Color.white.opacity(0.08)
-    static let good = Color(red: 0.45, green: 0.78, blue: 0.60)
-    static let warn = amber
-    static let bad = Color(red: 0.88, green: 0.48, blue: 0.48)
+    static let card = Color.primary.opacity(0.055)
+    static let cardStroke = Color.primary.opacity(0.08)
+    static let good = statusColor(light: NSColor(srgbRed: 0.15, green: 0.38, blue: 0.25, alpha: 1),
+                                  dark: NSColor(srgbRed: 0.45, green: 0.78, blue: 0.60, alpha: 1))
+    static let warn = statusColor(light: NSColor(srgbRed: 0.52, green: 0.31, blue: 0, alpha: 1),
+                                  dark: NSColor(srgbRed: 0.86, green: 0.62, blue: 0.28, alpha: 1))
+    static let bad = statusColor(light: NSColor(srgbRed: 0.63, green: 0.17, blue: 0.18, alpha: 1),
+                                 dark: NSColor(srgbRed: 0.88, green: 0.48, blue: 0.48, alpha: 1))
+
+    private static func statusColor(light: NSColor, dark: NSColor) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+        })
+    }
 
     static func eyebrow(_ text: String) -> some View {
         Text(text.uppercased())
@@ -73,19 +81,15 @@ struct BottleView: View {
                 }
                 launchersSection
                 if !customPins.isEmpty { programsSection }
-                HStack(spacing: 6) {
-                    Button { state.chooseProgramToRun(in: bottle.name) } label: {
-                        Label(L("Run a Windows program…"), systemImage: "folder")
-                    }.buttonStyle(.link)
-                    Text(L("— or drop any .exe or .msi on this window")).font(.caption).foregroundStyle(.secondary)
-                }
+                Button { state.chooseProgramToRun(in: bottle.name) } label: {
+                    Label(L("Run a Windows program…"), systemImage: "folder")
+                }.buttonStyle(.link)
             }
             .padding(.horizontal, 28)
             .padding(.top, 18)
             .padding(.bottom, 40)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(BottleBackdrop())
         .navigationTitle(bottle.name)
         .navigationSubtitle(engine?.displayName ?? "")
         .navigationBarBackButtonHidden()
@@ -193,20 +197,6 @@ struct BottleView: View {
     }
 }
 
-/// Subtle warm wash so the surface reads as Highball's, not a system window.
-struct BottleBackdrop: View {
-    var body: some View {
-        ZStack {
-            HB.ground
-            RadialGradient(colors: [HB.amber.opacity(0.09), .clear],
-                           center: .topLeading, startRadius: 0, endRadius: 720)
-            RadialGradient(colors: [HB.amberDeep.opacity(0.06), .clear],
-                           center: .bottomTrailing, startRadius: 0, endRadius: 900)
-        }
-        .ignoresSafeArea()
-    }
-}
-
 // MARK: - Tiles
 
 struct LauncherTile: View {
@@ -241,10 +231,10 @@ struct LauncherTile: View {
                     }
                     if !installed {
                         ZStack {
-                            Circle().fill(HB.ground).frame(width: 17, height: 17)
+                            Circle().fill(Color(nsColor: .windowBackgroundColor)).frame(width: 17, height: 17)
                             Image(systemName: "plus.circle.fill")
                                 .font(.system(size: 15))
-                                .foregroundStyle(HB.amber)
+                                .foregroundStyle(HB.warn)
                         }
                         .offset(x: 3, y: 3)
                     }
@@ -254,11 +244,11 @@ struct LauncherTile: View {
                     .font(.system(size: 9.5).monospaced())
                     .foregroundStyle(installed ? AnyShapeStyle(HB.good)
                                      : (blocked ? AnyShapeStyle(HB.bad.opacity(0.85))
-                                        : (flaky ? AnyShapeStyle(HB.amber) : AnyShapeStyle(.tertiary))))
+                                        : (flaky ? AnyShapeStyle(HB.warn) : AnyShapeStyle(.tertiary))))
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 12)
-            .background(RoundedRectangle(cornerRadius: 11).fill(hovering && !blocked ? Color.white.opacity(0.09) : HB.card))
+            .background(RoundedRectangle(cornerRadius: 11).fill(hovering && !blocked ? HB.cardStroke : HB.card))
             .overlay(RoundedRectangle(cornerRadius: 11).stroke(hovering && !blocked ? HB.amber.opacity(0.4) : HB.cardStroke))
             .opacity(blocked ? 0.55 : 1)
         }
@@ -587,7 +577,7 @@ struct EnvironmentSettingsPage: View {
                             .font(.caption).foregroundStyle(.secondary)
                         let ignoredDlls = WineRunner.dllOverridesIgnored(binding(\.dllOverrides).wrappedValue)
                         if !ignoredDlls.isEmpty {
-                            Text(L("Ignored, not name=n,b: ") + ignoredDlls.joined(separator: ", ")).font(.caption).foregroundStyle(HB.amber)
+                            Text(L("Ignored, not name=n,b: ") + ignoredDlls.joined(separator: ", ")).font(.caption).foregroundStyle(HB.warn)
                         }
                         EnvEditor(bottle: bottle)
                         Text(L("Environment variables, one KEY=VALUE per line. Applied to everything launched in this environment."))
@@ -721,38 +711,34 @@ struct OnboardingView: View {
     @Environment(AppState.self) private var state
 
     var body: some View {
-        ZStack {
-            BottleBackdrop()
-            VStack(spacing: 18) {
-                if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "png"), let img = NSImage(contentsOf: url) {
-                    Image(nsImage: img).resizable().frame(width: 104, height: 104)
-                        .shadow(color: HB.amber.opacity(0.35), radius: 18, y: 6)
-                } else {
-                    Image(systemName: "wineglass.fill").font(.system(size: 52)).foregroundStyle(.tint)
-                }
-                Text("Highball").font(.system(size: 36, weight: .heavy, design: .rounded))
-                Text(L("Play Windows games on your Mac."))
-                    .font(.title3).foregroundStyle(.secondary)
-                Button {
-                    state.getStarted()
-                } label: {
-                    Text(state.busy ? L("Setting up…") : L("Get started")).frame(minWidth: 190)
-                }
-                .buttonStyle(.borderedProminent).controlSize(.large).tint(HB.amber)
-                .disabled(state.busy)
-                .padding(.top, 6)
-                Text(state.setupInstallsRosetta
-                     ? L("Nothing to choose. Highball installs Rosetta for you, then the download takes a few minutes.")
-                     : L("Nothing to choose. The download takes a few minutes on most connections."))
-                    .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 440)
-                Spacer().frame(height: 30)
-                Text(L("Highball downloads a Wine engine from public upstream releases. Nothing is hosted by us."))
-                    .font(.caption).foregroundStyle(.tertiary)
-                Text(L("Wine LGPL · DXMT MIT · DXVK Zlib · engine builds by Gcenx and Sikarugir"))
-                    .font(.caption2).foregroundStyle(.tertiary)
+        VStack(spacing: 18) {
+            if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "png"), let img = NSImage(contentsOf: url) {
+                Image(nsImage: img).resizable().frame(width: 104, height: 104)
+                    .shadow(color: HB.amber.opacity(0.35), radius: 18, y: 6)
+            } else {
+                Image(systemName: "wineglass.fill").font(.system(size: 52)).foregroundStyle(.tint)
             }
-            .padding(40)
+            Text("Highball").font(.system(size: 36, weight: .heavy, design: .rounded))
+            Text(L("Play Windows games on your Mac."))
+                .font(.title3).foregroundStyle(.secondary)
+            Button {
+                state.getStarted()
+            } label: {
+                Text(state.busy ? L("Setting up…") : L("Get started")).frame(minWidth: 190)
+            }
+            .buttonStyle(.borderedProminent).controlSize(.large).tint(HB.amber)
+            .disabled(state.busy)
+            .padding(.top, 6)
+            Text(state.setupInstallsRosetta
+                 ? L("Nothing to choose. Highball installs Rosetta for you, then the download takes a few minutes.")
+                 : L("Nothing to choose. The download takes a few minutes on most connections."))
+                 .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 440)
+            Spacer().frame(height: 30)
+            Text(L("Wine LGPL · DXMT MIT · DXVK Zlib · engine builds by Gcenx and Sikarugir"))
+                .font(.caption2).foregroundStyle(.tertiary)
         }
+        .padding(40)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -873,10 +859,10 @@ struct GOGSignInSheet: View {
                         Text(L("Connecting to GOG…"))
                     }
                 } else if let problem {
-                    Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(HB.amber)
+                    Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(HB.warn)
                 } else if let hint = Self.hint(for: reading) {
                     Label(hint.text, systemImage: hint.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(hint.ok ? HB.good : HB.amber)
+                        .foregroundStyle(hint.ok ? HB.good : HB.warn)
                 }
             }
             .font(.callout).frame(maxWidth: 420, alignment: .leading).fixedSize(horizontal: false, vertical: true)
@@ -979,7 +965,7 @@ struct PinSettingsSheet: View {
                     .font(.caption).foregroundStyle(.secondary)
                 let lookalikes = EnvText.dllOverrideLookalikes(in: EnvText.parse(envText).environment)
                 if !lookalikes.isEmpty {
-                    Text(DllOverrideHint.text(for: lookalikes)).font(.caption).foregroundStyle(HB.amber)
+                    Text(DllOverrideHint.text(for: lookalikes)).font(.caption).foregroundStyle(HB.warn)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -1033,11 +1019,11 @@ struct EnvEditor: View {
                 .frame(height: 72)
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
             if !ignored.isEmpty {
-                Text(L("Ignored, not KEY=VALUE: ") + ignored.joined(separator: ", ")).font(.caption).foregroundStyle(HB.amber)
+                Text(L("Ignored, not KEY=VALUE: ") + ignored.joined(separator: ", ")).font(.caption).foregroundStyle(HB.warn)
             }
             // A DLL override typed here as a variable never reaches Wine (highball#202, #203).
             if !lookalikes.isEmpty {
-                Text(DllOverrideHint.text(for: lookalikes)).font(.caption).foregroundStyle(HB.amber)
+                Text(DllOverrideHint.text(for: lookalikes)).font(.caption).foregroundStyle(HB.warn)
                     .fixedSize(horizontal: false, vertical: true)
                 Button(L("Move to DLL overrides")) {
                     var copy = state.bottles.first { $0.name == bottle.name } ?? bottle

@@ -1,9 +1,10 @@
 import SwiftUI
 import HighballKit
 
-/// Media and store copy alongside the existing launch plan; game settings stay inline below.
+/// Store media and game details alongside the Highball launch controls.
 struct GameDetailView: View {
     @Environment(AppState.self) private var state
+    @Environment(\.openWindow) private var openWindow
     let passedItem: LibraryItem
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var storeDetails: SteamGameDetails?
@@ -23,24 +24,16 @@ struct GameDetailView: View {
     @State private var showCloudHelp = false
     @State private var loadingDetails = true
     @State private var expandedDescription = false
-    @State private var selectedGalleryURL: URL?
-    @State private var choseGalleryImage = false
-    /// The launch arguments being typed; saved on Return, on Play and when the page closes, so a
-    /// space typed between two arguments is not normalised away mid-word.
-    @State private var argsText = ""
+    @State private var showLaunchDetails = false
+    @State private var showWhy = false
+    @State private var headerVisible = true
+    @State private var iconDropTargeted = false
     /// The game keeps saves in Epic's cloud (EpicSaves.supportsCloudSaves): read once per page.
     @State private var epicCloudSaves = false
     /// Where legendary keeps the game's saves, once a sync has worked it out.
     @State private var epicSaveFolder: URL?
     /// When this install's saves last synced with GOG or Epic, for the Cloud saves setting.
     @State private var lastSynced: Date?
-    @State private var argsLoaded = false
-    /// Saves a line still being typed, so the Play that follows launches with it. Skipped until the
-    /// field has loaded, or its empty text would clear the stored arguments.
-    private func commitTypedArguments() {
-        guard argsLoaded else { return }
-        state.setLaunchArguments(argsText, for: item)
-    }
     /// The live row: after an install, a delete or a rename, the passed-in copy goes stale.
     /// The page's item as the library has it now. A program's id carries its environment's name, so
     /// after a move or a rename the page finds it by its own uuid (highball#753), or it showed the
@@ -50,8 +43,6 @@ struct GameDetailView: View {
             ?? LibraryIndex.pinItem(withSameProgramAs: passedItem, in: state.libraryItems)
             ?? passedItem
     }
-    @State private var showWhy = false
-    @State private var showAdvanced = false
 
     private var entry: GameDBEntry? {
         var row = state.gameDB.entry(for: item)
@@ -85,8 +76,6 @@ struct GameDetailView: View {
                             explicit: (bottle?.settings.rendererExplicit ?? false) && fixRecipe?.isPreviewRoute != true, gameOverride: state.rendererOverride(for: item),
                             needsDirect3D12: item.installed && entry?.nativeVulkan != true && state.programNeedsDirect3D12(item))
     }
-    private var engineName: String? { bottle.flatMap { state.engine(for: $0) }?.displayName }
-
     private var storeAppID: Int? { item.steamAppID }
 
     private struct ActiveUserRead: Equatable {
@@ -121,36 +110,47 @@ struct GameDetailView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            ScrollViewReader { scroll in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 32) {
-                        let width = max(0, min(geometry.size.width - 64, 1320))
-                        if width >= 860 {
-                            HStack(alignment: .top, spacing: 32) {
-                                GameMediaGallery(item: item, details: storeDetails, width: (width - 32) * 0.58,
-                                                 selectedURL: $selectedGalleryURL, choseImage: $choseGalleryImage)
-                                    .frame(width: (width - 32) * 0.58)
-                                overview(scroll: scroll)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        } else {
-                            overview(scroll: scroll)
-                            GameMediaGallery(item: item, details: storeDetails, width: width,
-                                             selectedURL: $selectedGalleryURL, choseImage: $choseGalleryImage)
-                        }
-                        aboutGame
-                        if bottle != nil {
-                            advanced.id("game-settings")
-                        }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 32) {
+                    let width = max(0, min(geometry.size.width - 64, 1320))
+                    VStack(alignment: .leading, spacing: 16) {
+                        productHeader
+                        factsStrip
                     }
-                    .padding(32)
-                    .frame(maxWidth: 1384, alignment: .leading)
-                    .frame(maxWidth: .infinity)
+                    VStack(alignment: .leading, spacing: 12) {
+                        GameMediaGallery(item: item, details: storeDetails, width: width)
+                        platforms
+                    }
+                    aboutGame(width: width)
+                    compatibility
+                    libraryInfo
                 }
+                .padding(32)
+                .frame(maxWidth: 1384, alignment: .leading)
+                .frame(maxWidth: .infinity)
             }
         }
-        .background(BottleBackdrop())
         .navigationTitle(state.displayTitle(item))
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                if !headerVisible, running != nil || (item.installed && !blocked) || state.prefersMacBuild(item) {
+                    Button(action: quickPlay) {
+                        Label(running == nil ? L("Play") : L("Stop"), systemImage: running == nil ? "play.fill" : "stop.fill")
+                    }
+                    .disabled(running == nil && (state.prefersMacBuild(item)
+                        ? state.macPlayUnavailable(item) : state.busy || state.isRunningNow(item)))
+                }
+            }
+            ToolbarItemGroup(placement: .automatic) {
+                if bottle != nil {
+                    Button { openWindow(id: GameSettingsWindow.sceneID, value: item.pinID?.uuidString ?? item.id) } label: {
+                        Label(L("Game settings"), systemImage: "gearshape").labelStyle(.iconOnly)
+                    }
+                    .help(L("Game settings"))
+                }
+                if let url = steamURL { ShareLink(item: url) }
+            }
+        }
         .task(id: "\(item.id)|\(item.installed)|\(item.installedOnMac)|epic") {
             // Read off the main thread: legendary's metadata and install records are JSON files.
             // Epic names a cloud save folder per build, so it's the installed build's that counts.
@@ -236,12 +236,81 @@ struct GameDetailView: View {
         }
     }
 
-    private func overview(scroll: ScrollViewProxy) -> some View {
-        VStack(alignment: .leading, spacing: 20) {
-            Text(state.displayTitle(item))
-                .font(.system(size: 30, weight: .bold, design: .rounded))
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
+    private var productHeader: some View {
+        ProductPageHeader(title: state.displayTitle(item), subtitle: storeDetails?.genres.first ?? item.source.displayName) {
+            GameIcon(game: item, size: 96)
+                .overlay {
+                    if iconDropTargeted {
+                        RoundedRectangle(cornerRadius: 22).strokeBorder(Color.accentColor, lineWidth: 2)
+                    }
+                }
+                .onDrop(of: [.image], isTargeted: $iconDropTargeted) { state.acceptCoverDrop($0, for: item) }
+        } actions: {
+            playRow
+        }
+        .onGeometryChange(for: Bool.self) { proxy in
+            proxy.frame(in: .scrollView).maxY > 24
+        } action: { headerVisible = $0 }
+    }
+
+    private func quickPlay() {
+        if let running { state.stopSession(running) }
+        else { state.play(item) }
+    }
+
+    private var factsStrip: some View {
+        VStack(spacing: 10) {
+            Divider()
+            HStack(alignment: .top, spacing: 0) {
+                fact(L("Compatibility"), verdictLabel(entry?.status)?.0 ?? L("Not verified"), symbol: "checkmark.shield")
+                if let genre = storeDetails?.genres.first {
+                    fact(L("Category"), genre, symbol: "gamecontroller")
+                }
+                if let developer = storeDetails?.developers.first {
+                    fact(L("Developer"), developer, symbol: "person.crop.square")
+                }
+                fact(L("Source"), item.source.displayName, symbol: "bag")
+                if item.source != .pin || item.installed {
+                    fact(L("Size"), summarySize, symbol: "internaldrive")
+                }
+            }
+            Divider()
+        }
+    }
+
+    private func fact(_ label: String, _ value: String, symbol: String) -> some View {
+        VStack(spacing: 5) {
+            Text(label).font(.caption.weight(.semibold)).textCase(.uppercase).lineLimit(2)
+                .foregroundStyle(.secondary)
+            Image(systemName: symbol).font(.title2)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text(value).font(.subheadline).lineLimit(2)
+        }
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 6)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var platforms: some View {
+        HStack(spacing: 16) {
+            if hasMacVersion || item.installedOnMac || storeDetails?.supportsMac == true {
+                Label("Mac", systemImage: "laptopcomputer")
+            }
+            if item.installed || storeDetails?.supportsWindows == true {
+                Label("Windows", systemImage: "desktopcomputer")
+            }
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(.secondary)
+    }
+
+    private var compatibility: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Divider()
+            sectionTitle(L("Compatibility"))
+            verdictBlock
             if let macBuild {
                 macBlock(macBuild)
             } else if state.macListed(item) || item.installedOnMac, item.source == .gog || item.source == .epic {
@@ -249,27 +318,18 @@ struct GameDetailView: View {
             } else if let outdated = GamePageCopy.outdatedMacBuild(appInfo: item.steamAppID.flatMap { state.macAppInfoByAppID[$0] }, entry: entry) {
                 Label(L(outdated), systemImage: "apple.logo").font(.callout).foregroundStyle(.secondary)
             }
-            verdictBlock
-            HStack(alignment: .top, spacing: 10) {
-                playRow.frame(maxWidth: .infinity, alignment: .leading)
-                if bottle != nil {
-                    Button {
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-                            showAdvanced = true
-                            scroll.scrollTo("game-settings", anchor: .top)
-                        }
-                    } label: {
-                        Image(systemName: "gearshape.fill").font(.title3.weight(.semibold))
-                            .frame(width: 24, height: 24).padding(.vertical, 8)
-                    }
-                    .buttonStyle(.bordered).controlSize(.large)
-                    .accessibilityLabel(L("Game settings"))
-                    .help(L("Game settings"))
+            if item.installed, !blocked {
+                DisclosureGroup(isExpanded: $showLaunchDetails) {
+                    launchDetails
+                } label: {
+                    ClickableDisclosureLabel(title: L("Launch details"), isExpanded: $showLaunchDetails)
                 }
             }
-            if item.installed, !blocked { willDoCard }
-            libraryInfo
         }
+    }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
     }
 
     /// A sync that worked shows nothing else, so the setting says when the last one was; not
@@ -317,68 +377,23 @@ struct GameDetailView: View {
         lastSyncedLine(on: !state.epicCloudSavesOff.contains(app))
     }
 
-    /// A GOG game's own settings, one row each like the rest of the page: comet (achievements and
-    /// stats), cloud saves, which launch task Play runs, and an update for a game gogdl installed.
-    @ViewBuilder private func gogSettings(_ game: GOGStore.InstalledGame) -> some View {
-        let cometOff = state.gogSettings.cometOff[game.id]
-        HStack(alignment: .top, spacing: 12) {
-            Text(L("Achievements")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading).padding(.top, 2)
-            VStack(alignment: .leading, spacing: 4) {
-                Toggle(L("Achievements and stats (comet)"), isOn: Binding(
-                    get: { cometOff == nil }, set: { state.gogSetComet($0, for: game.id) }))
-                    .toggleStyle(.checkbox).disabled(!state.gogSignedIn)
-                Text(cometOff == GOGSettings.crashedWithComet
-                     ? L("Turned off after the game closed at once with comet running and then started fine without it. Turn it back on to try again.")
-                     : L("comet stands in for GOG Galaxy while the game runs, so achievements, stats and play time reach your GOG account. If the game won't start with it, Highball starts it again without."))
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        HStack(alignment: .top, spacing: 12) {
-            Text(L("Cloud saves")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading).padding(.top, 2)
-            VStack(alignment: .leading, spacing: 4) {
-                Toggle(L("Sync saves with GOG"), isOn: Binding(
-                    get: { !state.gogSettings.cloudSavesOff.contains(game.id) }, set: { state.gogSetCloudSaves($0, for: game.id) }))
-                    .toggleStyle(.checkbox).disabled(!state.gogSignedIn)
-                Text(L("Saves come down from GOG's cloud before Play and go back up when the game ends. If both copies changed, Highball asks which one wins."))
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                lastSyncedLine(on: !state.gogSettings.cloudSavesOff.contains(game.id))
-                if !state.gogSignedIn {
-                    Button(L("Connect GOG")) { state.showGOGSignIn = true }.controlSize(.small)
-                }
-            }
-        }
-        if !game.launchChoices.isEmpty {
-            HStack(alignment: .top, spacing: 12) {
-                Text(L("Launch option")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading).padding(.top, 4)
-                Picker("", selection: Binding(
-                    get: { state.gogSettings.launchChoice[game.id] ?? -1 },
-                    set: { state.gogSetLaunchChoice($0 < 0 ? nil : $0, for: game.id) })) {
-                    Text(L("GOG's default")).tag(-1)
-                    ForEach(Array(game.launchChoices.enumerated()), id: \.offset) { index, task in
-                        Text(verbatim: task.name ?? task.path ?? "").tag(index)
-                    }
-                }.labelsHidden().frame(maxWidth: 360)
-            }
-        }
-        if state.gogStore.hasManifest(game) {
-            HStack(alignment: .top, spacing: 12) {
-                Text(L("Version")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading).padding(.top, 2)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 8) {
-                        Text(verbatim: game.buildID.map { String(format: L("GOG build %@"), $0) } ?? "GOG").font(.callout)
-                        Button(L("Update from GOG")) { state.gogUpdate(item) }.controlSize(.small).disabled(state.busy)
-                    }
-                    Text(L("Downloads only what changed since this build. Nothing happens when it is already the newest."))
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
-    }
-
     private var libraryInfo: some View {
         VStack(alignment: .leading, spacing: 12) {
-            row(L("Source"), item.source == .steam ? "Steam" : item.source == .epic ? "Epic Games"
-                : item.source == .gog ? "GOG" : item.source == .battlenet ? "Battle.net" : L("Windows program"))
+            Divider()
+            sectionTitle(L("Information"))
+            row(L("Source"), item.source.displayName)
+            if let details = storeDetails {
+                if !details.developers.isEmpty { row(L("Developer"), details.developers.joined(separator: ", ")) }
+                if !details.publishers.isEmpty { row(L("Publisher"), details.publishers.joined(separator: ", ")) }
+                if !details.genres.isEmpty { row(L("Category"), details.genres.joined(separator: ", ")) }
+                if let date = details.releaseDate { row(L("Release date"), date) }
+            }
+            if item.source != .pin || item.installed {
+                row(hasMacVersion ? L("Size (Windows)") : L("Size"), windowsSize)
+            }
+            if hasMacVersion {
+                row(L("Size (Mac)"), macSize)
+            }
             let owners = state.steamOwners(for: item)
             if let owners, (state.steamAccountsByBottle[item.bottleName ?? ""]?.count ?? 0) > 1 { steamAccountRow(owners) }
             if let note = accountNote(owners) {
@@ -390,18 +405,11 @@ struct GameDetailView: View {
                                      : L("Steam last signed in as %@. That account may not have access to this game."),
                                      other.displayName),
                               systemImage: "exclamationmark.triangle.fill")
-                            .font(.caption).foregroundStyle(HB.amber)
+                            .font(.caption).foregroundStyle(HB.warn)
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.leading, Self.rowLabelWidth + 12)   // under the row's value
                     }
                 }
-            }
-            // Every game says how much room it takes: what an install needs before, what is on disk after.
-            if item.source != .pin || item.installed {
-                row(hasMacVersion ? L("Size (Windows)") : L("Size"), windowsSize)
-            }
-            if hasMacVersion {
-                row(L("Size (Mac)"), macSize)
             }
             if item.source == .steam || item.source == .epic || (item.source == .gog && item.installedAnywhere), !cloudSaveLines.isEmpty { cloudSavesRow }
             if let saves = sizes?.saves {
@@ -413,91 +421,88 @@ struct GameDetailView: View {
             // Hiding keeps the game and its settings, it only leaves the library's grid and the
             // installed row (highball#445).
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(L("Library")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
+                Text(L("Library")).font(.caption).foregroundStyle(.secondary).frame(width: Self.rowLabelWidth, alignment: .leading)
                 if state.isHidden(item) {
                     Text(L("Hidden")).font(.callout)
                     Button(L("Show in library")) { state.setHidden(false, for: item) }.controlSize(.small)
                 } else {
                     Button(L("Hide from library")) { state.setHidden(true, for: item) }.controlSize(.small)
-                        .help(L("Takes the game out of the library without touching it. The Hidden filter lists it again."))
                 }
             }
         }
-        .padding(18).frame(maxWidth: .infinity, alignment: .leading)
-        .background(HB.card, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(HB.cardStroke))
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    @ViewBuilder private var aboutGame: some View {
-        if let details = storeDetails {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack {
-                    Text(L("About this game")).font(.title2.bold())
-                    Spacer()
-                    Link(destination: details.storeURL) { Label(L("View on Steam"), systemImage: "arrow.up.right") }
-                        .font(.callout)
-                }
-                if !details.summary.isEmpty {
-                    Text(verbatim: details.summary).font(.body).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                }
-                if !details.description.isEmpty, details.description != details.summary {
-                    DisclosureGroup(isExpanded: $expandedDescription) {
-                        Text(verbatim: details.description).font(.body).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 10)
-                    } label: {
-                        // The words open it too, not only the chevron: with a plain label macOS
-                        // toggles a DisclosureGroup from its chevron alone, and players clicked
-                        // "Read more" and saw nothing happen.
-                        Button { withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) { expandedDescription.toggle() } } label: {
-                            HStack(spacing: 8) {
-                                Text(L("Read more"))
-                                Spacer(minLength: 0)
-                            }
-                            .contentShape(Rectangle())
+    private var steamURL: URL? {
+        storeAppID.flatMap { URL(string: "https://store.steampowered.com/app/\($0)/") }
+    }
+
+    @ViewBuilder private func aboutGame(width: CGFloat) -> some View {
+        if let steamURL {
+            let wide = width >= 600
+            let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: 28))
+                              : AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
+            layout {
+                VStack(alignment: .leading, spacing: 10) {
+                    sectionTitle(L("About this game"))
+                    if let details = storeDetails, !details.summary.isEmpty || !details.description.isEmpty {
+                        storeDescription(details)
+                    } else if loadingDetails {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(L("Loading game information…")).font(.callout).foregroundStyle(.secondary)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
-                if !details.genres.isEmpty {
-                    Text(verbatim: details.genres.joined(separator: " · "))
-                        .font(.callout.weight(.medium)).foregroundStyle(HB.amber)
-                }
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .top, spacing: 40) { storeFacts(details) }
-                    VStack(alignment: .leading, spacing: 16) { storeFacts(details) }
-                }
-                Text(L("Game information and screenshots from Steam.")).font(.caption).foregroundStyle(.tertiary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                storeLinks(steamURL, wide: wide)
+                    .frame(width: wide ? min(width * 0.26, 220) : nil, alignment: .trailing)
             }
-            .padding(24).frame(maxWidth: .infinity, alignment: .leading)
-            .background(HB.card, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(HB.cardStroke))
-        } else if storeAppID != nil {
-            HStack(spacing: 10) {
-                if loadingDetails {
-                    ProgressView().controlSize(.small)
-                    Text(L("Loading game information…")).font(.callout).foregroundStyle(.secondary)
-                } else {
-                    if let appID = storeAppID, let url = URL(string: "https://store.steampowered.com/app/\(appID)/") {
-                        Link(L("View on Steam"), destination: url).font(.callout)
+            .frame(maxWidth: .infinity, alignment: wide ? .trailing : .leading)
+        }
+    }
+
+    private func storeDescription(_ details: SteamGameDetails) -> some View {
+        let summary = details.summary.isEmpty ? details.description : details.summary
+        let hasMore = !details.description.isEmpty
+            && (details.description != summary || (details.summary.isEmpty && summary.count > 180))
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(verbatim: expandedDescription && hasMore ? details.description : summary)
+                .lineLimit(hasMore && !expandedDescription ? 3 : nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if hasMore {
+                Button {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) { expandedDescription.toggle() }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(expandedDescription ? L("Show less") : L("Read more"))
+                        Image(systemName: expandedDescription ? "chevron.down" : "chevron.right")
+                            .font(.caption.weight(.semibold))
                     }
                 }
+                .buttonStyle(.plain)
+                .foregroundStyle(.primary)
             }
         }
     }
 
-    @ViewBuilder private func storeFacts(_ details: SteamGameDetails) -> some View {
-        if !details.developers.isEmpty { storeFact(L("Developer"), details.developers.joined(separator: ", ")) }
-        if !details.publishers.isEmpty { storeFact(L("Publisher"), details.publishers.joined(separator: ", ")) }
-        if let date = details.releaseDate { storeFact(L("Release date"), date) }
-    }
-
-    private func storeFact(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.caption).foregroundStyle(.tertiary)
-            Text(verbatim: value).font(.callout).textSelection(.enabled)
-        }.fixedSize(horizontal: false, vertical: true)
+    private func storeLinks(_ steamURL: URL, wide: Bool) -> some View {
+        VStack(alignment: wide ? .trailing : .leading, spacing: 8) {
+            Link(destination: steamURL) { Label(L("View on Steam"), systemImage: "arrow.up.right") }
+            if let developer = storeDetails?.developers.first {
+                Text(verbatim: developer).foregroundStyle(.secondary)
+            }
+            if let website = storeDetails?.website {
+                Link(destination: website) { Label(L("Website"), systemImage: "safari") }
+            }
+            if let appID = storeAppID, let support = URL(string: "https://help.steampowered.com/wizard/HelpWithGame/?appid=\(appID)") {
+                Link(destination: support) { Label(L("Steam Support"), systemImage: "questionmark.circle") }
+            }
+        }
+        .font(.callout)
+        .multilineTextAlignment(wide ? .trailing : .leading)
     }
 
     private var verdictColor: Color {
@@ -542,15 +547,11 @@ struct GameDetailView: View {
                 }
                 HStack(spacing: 10) {
                     macButton
-                    Text(copy.source).font(.caption).foregroundStyle(.tertiary)
                 }
                 .padding(.top, 2)
             }
             Spacer(minLength: 0)
         }
-        .padding(12)
-        .background(HB.card, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(.white.opacity(0.35)))
     }
 
     /// A Mac version GOG's or Epic's catalog lists (LibraryItem.macListed): the purchase includes
@@ -563,15 +564,10 @@ struct GameDetailView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(gog ? L("Your GOG purchase includes a Mac version") : L("Your Epic purchase includes a Mac version"))
                     .font(.callout.weight(.semibold))
-                Text(gog ? L("GOG lists a Mac build of this game. It runs without Windows or Wine, though some older Mac versions no longer start on current macOS.")
-                         : L("Epic lists a Mac build of this game. It runs without Windows or Wine, though some older Mac versions no longer start on current macOS."))
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if gog, let game = item.gogID.flatMap({ state.gogMacInstalled[$0] }) {
                     if let note = Self.archNote(game.arch) {
                         Text(note).font(.callout).foregroundStyle(game.arch == .only32Bit ? HB.warn : .secondary)
                     }
-                    Text(L("Highball can't update the Mac version yet: for a newer build, remove it and install it again."))
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 10) {
                         Button(L("Show in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([game.app ?? game.folder]) }
                         Button(L("Move the Mac version to the Trash…")) { state.pendingGOGMacTrash = item }.disabled(state.busy || state.isRunningNow(item))
@@ -592,8 +588,6 @@ struct GameDetailView: View {
                     if let note = Self.archNote(arch) {
                         Text(note).font(.callout).foregroundStyle(arch == .only32Bit ? HB.warn : .secondary)
                     }
-                    Text(L("Highball can't update the Mac version yet: for a newer build, remove it and install it again."))
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 10) {
                         Button(L("Show in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
                         Button(L("Remove the Mac version…")) { state.pendingEpicMacUninstall = item }.disabled(state.busy || state.isRunningNow(item))
@@ -610,9 +604,6 @@ struct GameDetailView: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(12)
-        .background(HB.card, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(.white.opacity(0.35)))
     }
 
     static func bytes(_ count: Int64) -> String { ByteCountFormatter.string(fromByteCount: count, countStyle: .file) }
@@ -625,6 +616,7 @@ struct GameDetailView: View {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(cloudSaveLines, id: \.self) { Text($0).font(.callout).fixedSize(horizontal: false, vertical: true) }
                 if item.source == .epic, epicCloudSaves, let app = item.epicAppName { epicCloudControls(app) }
+                if let id = item.gogID { lastSyncedLine(on: !state.gogSettings.cloudSavesOff.contains(id)) }
             }
             Button { showCloudHelp = true } label: { Image(systemName: "info.circle") }
                 .buttonStyle(.plain).foregroundStyle(.secondary).help(L("How this game's saves sync"))
@@ -724,6 +716,19 @@ struct GameDetailView: View {
     /// A native Mac version exists: Steam's (MacSteamBuild), or one GOG or Epic lists.
     private var hasMacVersion: Bool { state.offersMacVersion(item) }
 
+    private var summarySize: String {
+        let useMac = item.installedOnMac || (!item.installed && hasMacVersion)
+        if useMac && item.installedOnMac {
+            return sizes?.macGame.map(Self.bytes) ?? macSize
+        }
+        if !useMac && item.installed {
+            if item.sizeOnDisk > 0 { return Self.bytes(item.sizeOnDisk) }
+            return sizes?.game.map(Self.bytes) ?? windowsSize
+        }
+        let estimate = useMac ? macEstimate : windowsEstimate
+        return estimate?.disk.map(Self.bytes) ?? Self.beforeInstall(estimate, done: estimatesDone)
+    }
+
     /// The Windows build (or the program): on disk when installed, the store's figure before.
     private var windowsSize: String {
         if item.installed {
@@ -782,14 +787,14 @@ struct GameDetailView: View {
     }
 
     private func primaryActionLabel(_ title: String, symbol: String) -> some View {
-        Label(title, systemImage: symbol).font(.title3.weight(.semibold))
-            .frame(maxWidth: .infinity).frame(height: 24).padding(.vertical, 8)
+        Label(title, systemImage: symbol)
     }
 
     private var playRow: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let running {
-                Button { state.stopSession(running) } label: { primaryActionLabel(L("Stop"), symbol: "stop.fill") }.buttonStyle(.bordered).controlSize(.large)
+                Button { state.stopSession(running) } label: { primaryActionLabel(L("Stop"), symbol: "stop.fill") }
+                    .buttonStyle(StoreActionStyle())
                 TimelineView(.periodic(from: .now, by: 15)) { ctx in
                     Text(ActivityText.minutes(since: running.started, now: ctx.date)
                             .map { String(format: L("Running for %d min"), $0) } ?? L("Running"))
@@ -797,51 +802,37 @@ struct GameDetailView: View {
                 }
             } else if state.prefersMacBuild(item) {
                 // The native build first; a Windows copy in a bottle stays one click away.
-                Button { commitTypedArguments(); state.playOnMac(item) } label: {
+                Button { state.playOnMac(item) } label: {
                     primaryActionLabel(L("Play on Mac"), symbol: "play.fill")
                 }
-                .buttonStyle(.borderedProminent).controlSize(.large).tint(HB.amber)
+                .buttonStyle(StoreActionStyle())
                 .disabled(state.macPlayUnavailable(item))
                 if item.installed {
                     // Not while the Mac build Highball started runs: one build at a time.
-                    Button(L("Play the Windows version")) { commitTypedArguments(); state.play(item, windowsBuild: true) }
+                    Button(L("Play the Windows version")) { state.play(item, windowsBuild: true) }
                         .controlSize(.large).disabled(state.busy || blocked || state.isRunningNow(item))
-                } else {
-                    Text(item.source == .steam ? L("Starts through Steam for Mac.") : L("Opens the Mac version, without Wine."))
-                        .font(.callout).foregroundStyle(.secondary)
                 }
             } else if item.installed {
-                Button { commitTypedArguments(); state.play(item) } label: {
+                Button { state.play(item) } label: {
                     primaryActionLabel(L("Play"), symbol: "play.fill")
                 }
-                .buttonStyle(.borderedProminent).controlSize(.large).tint(HB.amber)
+                .buttonStyle(StoreActionStyle())
                 .disabled(state.busy || blocked || state.isRunningNow(item))
                 if item.installedOnMac {
                     // The row put the Windows build first (a Mac build missing content); the Mac one stays a click away.
-                    Button(L("Play on Mac")) { commitTypedArguments(); state.playOnMac(item) }.controlSize(.large)
+                    Button(L("Play on Mac")) { state.playOnMac(item) }.controlSize(.large)
                         .disabled(state.macPlayUnavailable(item))
-                } else {
-                    Text(!blocked ? L("Highball will ask how it went when you finish.")
-                         : entry?.status == "blocked-publisher" ? L("Its publisher stops it on macOS on purpose.")
+                } else if blocked {
+                    Text(entry?.status == "blocked-publisher" ? L("Its publisher stops it on macOS on purpose.")
                          : L("Its anti-cheat does not run on macOS."))
                         .font(.callout).foregroundStyle(.secondary)
                 }
             } else if item.source == .gog || item.source == .epic, state.macListed(item), !item.installedOnMac {
                 // A Mac version is listed: that's the install on offer, the Windows one a click away.
-                VStack(alignment: .leading, spacing: 6) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Button { state.installOnMac(item) } label: { primaryActionLabel(L("Install the Mac version"), symbol: "apple.logo") }
-                            .buttonStyle(.borderedProminent).controlSize(.large).tint(HB.amber).disabled(state.busy)
-                        Text(String(format: L("Goes into %@, outside every environment."), "~/Applications/Highball Games"))
-                            .font(.callout).foregroundStyle(.secondary)
-                        estimateText(macEstimate)
-                    }
-                    HStack(spacing: 6) {
-                        Button(L("Install the Windows version instead")) { state.install(item) }
-                            .buttonStyle(.link).font(.callout).disabled(state.busy)
-                        estimateText(windowsEstimate)
-                    }
-                }
+                Button { state.installOnMac(item) } label: { primaryActionLabel(L("Install the Mac version"), symbol: "apple.logo") }
+                    .buttonStyle(StoreActionStyle()).disabled(state.busy)
+                Button(L("Install the Windows version instead")) { state.install(item) }
+                    .buttonStyle(.link).font(.callout).disabled(state.busy)
             } else if item.source == .epic, item.installedOnMac {
                 // Epic keeps one build per game, and this Mac one is not played (32-bit, or the
                 // database row says it is not the one to play): the way out is the Windows build,
@@ -853,37 +844,23 @@ struct GameDetailView: View {
                 Button(L("Switch to the Windows version…")) { state.pendingEpicWindowsSwitch = item }
                     .controlSize(.large).disabled(state.busy || state.isRunningNow(item))
             } else if item.source == .epic || item.source == .gog {
-                Button { state.install(item) } label: { primaryActionLabel(L("Install"), symbol: "arrow.down") }.buttonStyle(.borderedProminent).controlSize(.large).tint(HB.amber)
+                Button { state.install(item) } label: { primaryActionLabel(L("Install"), symbol: "arrow.down") }
+                    .buttonStyle(StoreActionStyle())
                     .disabled(state.busy)
-                Text(String(format: L("Installs into %@."), state.defaultBottle?.name ?? L("your environment"))).font(.callout).foregroundStyle(.secondary)
-                estimateText(windowsEstimate)
             } else if item.source == .steam, !steamHasManifest, state.macSteamBuild(for: item) != nil {
                 // A native build exists: that's the install on offer; the Windows one is the
                 // way around it, not the default.
-                VStack(alignment: .leading, spacing: 6) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Button { state.installOnMac(item) } label: {
-                            primaryActionLabel(state.steamForMacInstalled ? L("Install on Mac") : L("Get Steam for Mac"), symbol: "apple.logo")
-                        }
-                        .buttonStyle(.borderedProminent).controlSize(.large).tint(HB.amber)
-                        Text(state.steamForMacInstalled ? L("Steam for Mac asks where to put it.")
-                                                        : L("The Mac build installs through Steam for Mac."))
-                            .font(.callout).foregroundStyle(.secondary)
-                        estimateText(macEstimate)
-                    }
-                    HStack(spacing: 6) {
-                        Button(L("Install the Windows version instead")) { state.install(item) }
-                            .buttonStyle(.link).font(.callout).disabled(state.busy || blocked)
-                            .help(L("For when the Mac build lags behind or a mod needs the Windows one."))
-                        estimateText(windowsEstimate)
-                    }
+                Button { state.installOnMac(item) } label: {
+                    primaryActionLabel(state.steamForMacInstalled ? L("Install on Mac") : L("Get Steam for Mac"), symbol: "apple.logo")
                 }
+                .buttonStyle(StoreActionStyle())
+                Button(L("Install the Windows version instead")) { state.install(item) }
+                    .buttonStyle(.link).font(.callout).disabled(state.busy || blocked)
             } else if item.source == .steam, !steamHasManifest {
                 // Owned, never installed here (highball#199): Steam's own dialog takes it from here.
-                Button { state.install(item) } label: { primaryActionLabel(L("Install"), symbol: "arrow.down") }.buttonStyle(.borderedProminent).controlSize(.large).tint(HB.amber)
+                Button { state.install(item) } label: { primaryActionLabel(L("Install"), symbol: "arrow.down") }
+                    .buttonStyle(StoreActionStyle())
                     .disabled(state.busy)
-                Text(L("Steam asks where to put it.")).font(.callout).foregroundStyle(.secondary)
-                estimateText(windowsEstimate)
             } else if item.source == .steam {
                 Text(L("Not downloaded yet. Install it from the Steam window.")).font(.callout).foregroundStyle(.secondary)
                 if let b = bottle ?? state.defaultBottle { Button(L("Open Steam")) { state.showSteam(in: b) }.controlSize(.large) }
@@ -904,7 +881,7 @@ struct GameDetailView: View {
         return line.text
     }
 
-    private var willDoCard: some View {
+    private var launchDetails: some View {
         VStack(alignment: .leading, spacing: 8) {
             // Next to Play on Mac, "Play" alone would read as the Mac build's.
             HB.eyebrow(state.prefersMacBuild(item) ? L("When you play the Windows version, Highball will") : L("When you press Play, Highball will"))
@@ -930,32 +907,25 @@ struct GameDetailView: View {
                 }
                 .controlSize(.small).padding(.top, 2)
             }
-            HStack(spacing: 6) {
-                Text(entry == nil ? L("No row in the compatibility database yet.") : L("From the open compatibility database."))
-                    .font(.caption).foregroundStyle(.secondary)
-                if entry != nil {
-                    Button(L("Why these settings?")) { withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) { showWhy.toggle() } }
-                        .buttonStyle(.link).font(.caption)
+            if let entry, entry.notes != nil || entry.provenance != nil || entry.rendererResults?.isEmpty == false {
+                DisclosureGroup(isExpanded: $showWhy) {
+                    whyExplanation
+                } label: {
+                    ClickableDisclosureLabel(title: L("Why these settings?"), isExpanded: $showWhy)
                 }
             }
-            if showWhy { whyExplanation }
         }
-        .padding(18)
+        .padding(.top, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12).fill(HB.card))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(HB.cardStroke))
     }
 
-    /// The explanation, and the way out: the environment's own settings are one click away.
     private var whyExplanation: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(L("Why these settings")).font(.headline)
             if let notes = entry?.notes { Text(notes).font(.callout) }
             if let p = entry?.provenance {
                 Text(p).font(.caption).foregroundStyle(.secondary)
             }
             if let results = entry?.rendererResults, !results.isEmpty {
-                Divider()
                 ForEach(results.keys.sorted(), id: \.self) { key in
                     if let r = results[key] {
                         Text("\(key.uppercased()): \(r.verdict)\(r.detail.map { ", \($0)" } ?? "")")
@@ -963,233 +933,8 @@ struct GameDetailView: View {
                     }
                 }
             }
-            Divider()
-            Text(L("To play with the environment's own graphics mode instead, change it under Game settings below; Highball then leaves it alone for every game in that environment."))
-                .font(.caption).foregroundStyle(.secondary)
         }
         .padding(.top, 8).frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var advanced: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            DisclosureGroup(isExpanded: $showAdvanced) {
-                VStack(alignment: .leading, spacing: 10) {
-                    if let bottle {
-                        if entry?.nativeVulkan == true {
-                            row(L("Graphics mode"), L("Does not apply: this game draws with Vulkan directly, not through any Direct3D layer."))
-                        } else {
-                            if let engine = state.engine(for: bottle) {
-                                HStack(alignment: .top, spacing: 12) {
-                                    Text(L("Mode for this game")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading).padding(.top, 4)
-                                    Picker("", selection: Binding(
-                                        get: { state.rendererOverride(for: item)?.rawValue ?? "" },
-                                        set: { state.setRendererOverride(Renderer(rawValue: $0), for: item.id) })) {
-                                        Text(L("Environment's mode")).tag("")
-                                        // Shipped modes, licence accepted or not: a pick that still
-                                        // needs Apple's licence is asked for at Play (highball#138).
-                                        ForEach(Renderer.allCases.filter { $0.availability(in: engine) != .notShipped }, id: \.self) { r in
-                                            Text(GamePageCopy.plainName(r)).tag(r.rawValue)
-                                        }
-                                    }.labelsHidden().frame(maxWidth: 360)
-                                }
-                            }
-                            HStack(alignment: .top, spacing: 12) {
-                                Text(L("Environment's mode")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading).padding(.top, 4)
-                                GraphicsModePicker(bottle: bottle)
-                            }
-                        }
-                        if let emulated = state.displayModeEmulation(for: item) {
-                            HStack(alignment: .top, spacing: 12) {
-                                Text(L("Display mode")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading).padding(.top, 2)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Toggle(L("Emulate display mode changes"), isOn: Binding(
-                                        get: { emulated }, set: { state.setDisplayModeEmulation($0, for: item) }))
-                                        .toggleStyle(.checkbox)
-                                    Text(L("For a game that opens small, off-centre, or refuses its fullscreen mode. The Mac cannot switch its display for it, so Wine pretends and scales the picture instead. A fix from the database may have set this already."))
-                                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
-                        }
-                        let stored = state.displayChoice(for: item) ?? ""
-                        let monitors = Monitor.connected()
-                        HStack(alignment: .top, spacing: 12) {
-                            Text(L("Display")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading).padding(.top, 4)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Picker("", selection: Binding(
-                                    get: { stored },
-                                    set: { state.setDisplay($0.isEmpty ? nil : $0, for: item) })) {
-                                    Text(L("Main display")).tag("")
-                                    ForEach(monitors) { monitor in Text(monitor.name).tag(monitor.id) }
-                                    if !stored.isEmpty, !monitors.contains(where: { $0.id == stored }) {
-                                        Text(L("Disconnected display")).tag(stored)
-                                    }
-                                }.labelsHidden().frame(maxWidth: 360)
-                                Text(L("Highball moves the game's window here after it opens, for windowed and borderless games. A fullscreen game usually opens on the Mac's main display, which you choose in System Settings, Displays. Needs Accessibility permission for Highball."))
-                                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                        if item.source == .steam || item.source == .epic || item.source == .gog {
-                            HStack(alignment: .top, spacing: 12) {
-                                Text(L("Launch arguments")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading).padding(.top, 4)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    TextField("", text: $argsText, prompt: Text(L("None")))
-                                        .font(.body.monospaced()).frame(maxWidth: 360)
-                                        .onSubmit { state.setLaunchArguments(argsText, for: item) }
-                                    Text(L("Passed to the game on every Play from Highball, after any its fix adds. Quote arguments that contain spaces."))
-                                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
-                            .onAppear {
-                                guard !argsLoaded else { return }
-                                argsText = ArgumentLine.join(state.launchArguments(for: item)); argsLoaded = true
-                            }
-                            .onDisappear { state.setLaunchArguments(argsText, for: item) }
-                        }
-                        if item.source == .gog, let game = state.gogInstalled(item, in: bottle) {
-                            gogSettings(game)
-                        }
-                        // A second route on a preview engine: Play asks once, and here it can be asked again.
-                        if let offer = state.routeOffer(for: item) {
-                            HStack(alignment: .top, spacing: 12) {
-                                Text(L("Other route")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
-                                Button(String(format: L("Try the %@ engine…"), GamePageCopy.shortEngineName(offer.manifest))) {
-                                    state.pendingPreview = (offer.recipe, bottle, offer.manifest, item, nil)
-                                }.disabled(state.busy)
-                            }
-                        }
-                        // The engine is the environment's, so the page says so and can change it
-                        // through the same switch page as the environment's settings, which lists
-                        // every program that moves along (highball#262: an engine shown here that
-                        // could not be changed read as a dead end).
-                        let offered = state.offeredEngines(for: bottle)
-                        HStack(alignment: .top, spacing: 12) {
-                            Text(L("Engine")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading).padding(.top, offered.count > 1 ? 4 : 0)
-                            VStack(alignment: .leading, spacing: 4) {
-                                if offered.count > 1 {
-                                    Picker("", selection: Binding(
-                                        get: { bottle.settings.engineID },
-                                        set: { newID in
-                                            guard newID != bottle.settings.engineID else { return }
-                                            state.engineTransition = AppState.EngineTransition(bottleName: bottle.name, targetID: newID)
-                                        })) {
-                                        ForEach(offered, id: \.id) { e in
-                                            Text(verbatim: e.missing ? "\(e.label) (\(L("missing")))" : e.installed ? e.label : "\(e.label) (\(L("download")))").tag(e.id)
-                                        }
-                                    }.labelsHidden().frame(maxWidth: 360).disabled(state.busy)
-                                } else {
-                                    Text(verbatim: (state.engine(for: bottle)?.displayName).map { "\($0) · \(bottle.settings.engineID)" } ?? bottle.settings.engineID)
-                                        .font(.callout)
-                                }
-                                Text(String(format: L("The engine belongs to the environment '%@', so a change here applies to every game in it. The page that opens lists them before anything moves."), bottle.name))
-                                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                        // Variables a fix scoped to this game (highball#198): the environment's own
-                        // editor shows only the environment-wide ones, so the page says what this
-                        // game gets on top of them.
-                        let scoped = bottle.settings.environment(forGame: entry?.id)
-                        if !scoped.isEmpty {
-                            HStack(alignment: .top, spacing: 12) {
-                                Text(L("This game's variables")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    ForEach(scoped.keys.sorted(), id: \.self) { key in
-                                        Text("\(key)=\(scoped[key] ?? "")").font(.callout.monospaced()).textSelection(.enabled)
-                                    }
-                                    Text(L("Set by this game's fix, applied to its launches only."))
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        HStack(alignment: .firstTextBaseline, spacing: 12) {
-                            Text(L("Environment")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
-                            Text(bottle.name).font(.callout)
-                            NavigationLink(L("Environment settings…"), value: EnvironmentSettingsDestination(name: bottle.name)).controlSize(.small)
-                            // An Epic game lives where its folder is, so it can move alone, where the
-                            // engine switch moves every game of the environment (highball#566).
-                            if item.source == .epic, item.installed, state.bottles.count > 1 {
-                                Menu(L("Move to…")) {
-                                    ForEach(state.bottles.filter { $0.name != bottle.name }, id: \.name) { other in
-                                        Button(other.name) { state.moveEpicGame(item, to: other) }
-                                    }
-                                }
-                                .controlSize(.small).fixedSize().disabled(state.busy || running != nil)
-                                .help(L("Moves this game's folder into another environment, where it plays with that environment's engine and settings. Its other games stay where they are. Saves the game keeps in the environment's user folders stay behind, unless Epic keeps them in the cloud."))
-                            }
-                            // A program added by hand that lives outside the environment moves
-                            // alone, its files stay where they are (highball#753).
-                            if item.source == .pin, state.pin(for: item)?.isOutsideEnvironment == true, state.bottles.count > 1 {
-                                Menu(L("Move to…")) {
-                                    ForEach(state.bottles.filter { $0.name != bottle.name }, id: \.name) { other in
-                                        Button(other.name) { state.moveProgram(item, to: other) }
-                                    }
-                                }
-                                .controlSize(.small).fixedSize().disabled(state.busy || running != nil)
-                                .help(L("Moves this program to another environment, where it plays with that environment's engine and settings. Its files stay where they are on your Mac."))
-                            }
-                        }
-                        // Another copy plays from its own environment; once played there, the
-                        // tile follows it (highball#264).
-                        ForEach(item.otherBottles, id: \.self) { other in
-                            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                Text(L("Also installed in")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
-                                Text(other).font(.callout)
-                                Button(L("Play there")) { commitTypedArguments(); state.play(item.homed(in: other)) }.controlSize(.small)
-                            }
-                        }
-                        HStack(alignment: .firstTextBaseline, spacing: 12) {
-                            Text(L("Files")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
-                            if let folder = state.programFolder(for: item) {
-                                Button(L("Show the game's folder")) { NSWorkspace.shared.open(folder) }.controlSize(.small)
-                                    .help(L("Opens the game's own folder in the Finder, where mods and config files go."))
-                            }
-                            Button(L("Show the Windows drive")) { NSWorkspace.shared.open(bottle.driveC) }.controlSize(.small)
-                            if item.installed {
-                                Button(L("Uninstall…"), role: .destructive) { state.askUninstall(item) }.controlSize(.small)
-                                    .disabled(state.uninstallWaitsFor(item) != nil)
-                                    .help(state.uninstallWaitsFor(item).map { String(format: L("Available once “%@” has finished."), $0) }
-                                          ?? L("Steam and the Epic tools do their own uninstalling, so their libraries stay right."))
-                            }
-                            if MacAppStub.existing(for: item.title) != nil {
-                                Button(L("Remove the Mac app")) { state.removeMacApp(title: item.title) }.controlSize(.small)
-                                    .help(L("Moves this game's Mac app in ~/Applications/Highball to the Trash."))
-                            } else if PlayLink.target(for: item) != nil {
-                                Button(L("Make a Mac app…")) { state.makeMacApp(for: item) }.controlSize(.small)
-                                    .help(L("A real app in ~/Applications/Highball with the game's own icon, for the Dock, Spotlight or Launchpad. It starts the game without opening Highball first."))
-                            }
-                        }
-                        if let log = state.lastLaunchLog(for: item) {
-                            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                Text(L("Log")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
-                                Button(L("Show the last launch log")) { NSWorkspace.shared.open(log) }.controlSize(.small)
-                                    .help(log.lastPathComponent)
-                            }
-                        }
-                        if let fixRecipe, item.installed {
-                            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                Text(L("Fix")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
-                                Button(fixApplied ? String(format: L("Re-apply the %@ fix"), fixRecipe.title) : String(format: L("Apply the %@ fix now"), fixRecipe.title)) {
-                                    state.applyRecipe(fixRecipe.id, to: bottle)
-                                }
-                                .controlSize(.small).disabled(state.busy)
-                            }
-                        }
-                    }
-                }
-                .padding(.top, 10)
-            } label: {
-                // The whole row toggles, not only the chevron.
-                Button { withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) { showAdvanced.toggle() } } label: {
-                    HStack(spacing: 8) {
-                        Text(L("Game settings")).font(.headline)
-                        Text(L("graphics mode · engine · environment · files")).font(.caption.monospaced()).foregroundStyle(.tertiary)
-                        Spacer(minLength: 0)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.top, 6)
     }
 
     /// Whose Steam game this is, by profile name, and why Highball thinks so; the menu sets it.

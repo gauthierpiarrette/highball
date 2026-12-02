@@ -11,6 +11,7 @@ final class SteamOwnedLibraryTests: XCTestCase {
         var appid: UInt32; var name: String; var type: String; var oslist: String = "windows"
         var osextended: String? = nil
         var parent: UInt32? = nil
+        var icon: String? = nil
         /// Launch entries under config.launch, each with its oslist and optional osarch.
         var launch: [(oslist: String, osarch: String?)] = []
     }
@@ -19,7 +20,7 @@ final class SteamOwnedLibraryTests: XCTestCase {
 
     /// Builds a v29 file (keys as indexes into a trailing string table) or a v28 one (inline keys).
     private func appinfo(_ apps: [App], v29: Bool = true) -> Data {
-        let keys = ["appinfo", "Common", "name", "type", "oslist", "appid", "osextended", "config", "launch", "osarch", "0", "1", "2", "parent"]
+        let keys = ["appinfo", "Common", "name", "type", "oslist", "appid", "osextended", "config", "launch", "osarch", "0", "1", "2", "parent", "icon"]
         func key(_ k: String) -> [UInt8] { v29 ? le(UInt32(keys.firstIndex(of: k)!)) : Array(k.utf8) + [0] }
         func str(_ k: String, _ v: String) -> [UInt8] { [0x01] + key(k) + Array(v.utf8) + [0] }
         func int(_ k: String, _ v: UInt32) -> [UInt8] { [0x02] + key(k) + le(v) }
@@ -31,6 +32,7 @@ final class SteamOwnedLibraryTests: XCTestCase {
             var common = str("name", app.name) + str("type", app.type) + str("oslist", app.oslist)
             if let ext = app.osextended { common += str("osextended", ext) }
             if let parent = app.parent { common += int("parent", parent) }
+            if let icon = app.icon { common += str("icon", icon) }
             var info = int("appid", app.appid) + obj("Common", common)
             if !app.launch.isEmpty {
                 let entries = app.launch.enumerated().flatMap { i, l in
@@ -193,21 +195,30 @@ final class SteamOwnedLibraryTests: XCTestCase {
     }
 
     func testPrefersTheClientsCachedArtwork() throws {
+        let icon = String(repeating: "a", count: 40)
         let root = try steamRoot(owned: [2062430, 570940], appinfo: appinfo([
-            App(appid: 2062430, name: "BALL x PIT", type: "game"), App(appid: 570940, name: "DSR", type: "game")]))
+            App(appid: 2062430, name: "BALL x PIT", type: "game", icon: icon),
+            App(appid: 570940, name: "DSR", type: "game", icon: icon)]))
         let cache = root.appending(path: "appcache/librarycache")
         // BALL x PIT keeps its cover one level down under a hash, as the client writes it.
         let hashed = cache.appending(path: "2062430/b6cabe1940c55119820eee4ed2d0b604bd5b3af4")
         try FileManager.default.createDirectory(at: hashed, withIntermediateDirectories: true)
         try Data([0xFF]).write(to: hashed.appending(path: "library_600x900.jpg"))
         try Data([0xFF]).write(to: cache.appending(path: "2062430/library_header.jpg"))
+        try Data([0xFF]).write(to: hashed.appending(path: "library_hero.jpg"))
+        try Data([0xFF]).write(to: cache.appending(path: "2062430/\(icon).jpg"))
         let games = SteamOwnedLibrary.games(steamRoot: root)
         let ball = try XCTUnwrap(games.first { $0.appid == 2062430 })
         XCTAssertEqual(ball.capsuleImage.lastPathComponent, "library_600x900.jpg")
         XCTAssertTrue(ball.capsuleImage.isFileURL)
         XCTAssertTrue(ball.headerImage.isFileURL)
+        XCTAssertEqual(ball.localHero?.deletingLastPathComponent().lastPathComponent, hashed.lastPathComponent)
+        XCTAssertEqual(ball.localHero?.lastPathComponent, "library_hero.jpg")
+        XCTAssertEqual(ball.icon?.isFileURL, true)
+        XCTAssertEqual(ball.icon?.lastPathComponent, "\(icon).jpg")
         let dsr = try XCTUnwrap(games.first { $0.appid == 570940 })
         XCTAssertEqual(dsr.capsuleImage.host, "cdn.akamai.steamstatic.com", "no local art: the CDN")
+        XCTAssertEqual(dsr.icon?.absoluteString, "https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/570940/\(icon).jpg")
     }
 
     /// When a game first appeared in the library: when the client made its librarycache folder

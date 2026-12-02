@@ -4,7 +4,8 @@ import XCTest
 final class SteamGameDetailsTests: XCTestCase {
     private let sample = Data(#"""
     {"42":{"success":true,"data":{"steam_appid":42,
-      "platforms":{"mac":true},"short_description":"Explore &amp; survive &#8212; together.",
+      "platforms":{"mac":true,"windows":false},"website":"https://example.com/game",
+      "short_description":"Explore &amp; survive &#8212; together.",
       "about_the_game":"<h2>A world</h2><p>Play &lt;your way&gt;.</p><script>hidden()</script><ul><li>Explore</li><li>Build</li></ul>",
       "header_image":"https://shared.akamai.steamstatic.com/header.jpg",
       "screenshots":[
@@ -31,6 +32,9 @@ final class SteamGameDetailsTests: XCTestCase {
         XCTAssertEqual(details.genres, ["Action"])
         XCTAssertEqual(details.releaseDate, "6 Oct, 2026")
         XCTAssertEqual(details.storeURL.absoluteString, "https://store.steampowered.com/app/42/")
+        XCTAssertEqual(details.website?.absoluteString, "https://example.com/game")
+        XCTAssertEqual(details.supportsMac, true)
+        XCTAssertEqual(details.supportsWindows, false)
     }
 
     func testDelistedMalformedAndMismatchedRepliesAreUnavailable() {
@@ -54,6 +58,15 @@ final class SteamGameDetailsTests: XCTestCase {
         XCTAssertEqual(details.screenshots, [])
         XCTAssertNil(details.header)
         XCTAssertNil(details.releaseDate)
+        XCTAssertNil(details.website)
+    }
+
+    func testStoreWebsiteMustBeAWebURL() throws {
+        for website in ["file:///tmp/page.html", "javascript:alert(1)", "https://user@example.com", "/game"] {
+            let reply = Data(#"{"42":{"success":true,"data":{"steam_appid":42,"website":"\#(website)"}}}"#.utf8)
+            let details = try XCTUnwrap(SteamGameDetails.parse(reply, appID: 42))
+            XCTAssertNil(details.website)
+        }
     }
 
     func testCacheSurvivesRelaunchAndLanguagesHaveSeparateCopies() async throws {

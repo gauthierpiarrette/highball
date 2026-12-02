@@ -38,6 +38,8 @@ public struct LibraryItem: Identifiable, Sendable, Hashable {
     public let pinID: UUID?
     public let artworkTall: URL?
     public let artworkWide: URL?
+    public let artworkHero: URL?
+    public let artworkIcon: URL?
     /// Dedup leftovers: other bottles holding the same Steam game (detail view only).
     public let otherBottles: [String]
     public let sizeOnDisk: Int64
@@ -51,14 +53,15 @@ public struct LibraryItem: Identifiable, Sendable, Hashable {
                 installed: Bool, installedOnMac: Bool = false, steamAppID: Int? = nil, epicAppName: String? = nil,
                 gogID: String? = nil, gogSteamAppID: Int? = nil, battleNetProduct: String? = nil,
                 pinID: UUID? = nil, artworkTall: URL? = nil, artworkWide: URL? = nil,
-                otherBottles: [String] = [], sizeOnDisk: Int64 = 0, lastPlayed: Date? = nil, macListed: Bool = false) {
+                otherBottles: [String] = [], sizeOnDisk: Int64 = 0, lastPlayed: Date? = nil, macListed: Bool = false,
+                artworkHero: URL? = nil, artworkIcon: URL? = nil) {
         self.source = source; self.id = id; self.title = title; self.bottleName = bottleName
         self.installed = installed; self.installedOnMac = installedOnMac
         self.steamAppID = steamAppID; self.epicAppName = epicAppName
         self.gogID = gogID; self.gogSteamAppID = gogSteamAppID; self.battleNetProduct = battleNetProduct
         self.pinID = pinID; self.artworkTall = artworkTall; self.artworkWide = artworkWide
         self.otherBottles = otherBottles; self.sizeOnDisk = sizeOnDisk; self.lastPlayed = lastPlayed
-        self.macListed = macListed
+        self.macListed = macListed; self.artworkHero = artworkHero; self.artworkIcon = artworkIcon
     }
 
     /// Playable here in either build: the Windows one in a bottle or the Mac one in Steam for Mac.
@@ -76,22 +79,23 @@ public struct LibraryItem: Identifiable, Sendable, Hashable {
                            installedOnMac: installedOnMac, steamAppID: steamAppID, epicAppName: epicAppName,
                            gogID: gogID, gogSteamAppID: gogSteamAppID, battleNetProduct: battleNetProduct,
                            pinID: pinID, artworkTall: artworkTall, artworkWide: artworkWide,
-                           otherBottles: others, sizeOnDisk: holds ? 0 : sizeOnDisk, lastPlayed: lastPlayed, macListed: macListed)
+                           otherBottles: others, sizeOnDisk: holds ? 0 : sizeOnDisk, lastPlayed: lastPlayed, macListed: macListed,
+                           artworkHero: artworkHero, artworkIcon: artworkIcon)
     }
 }
 
 public enum LibraryIndex {
-    /// The installed games in the order the Home row shows them: the ones played most recently
-    /// first, then the rest by title, so the row reads as "what you were playing, then what you
-    /// have" (highball#252, from PR #230). Owned-but-not-installed games stay out; they belong to
-    /// the grid, where the download arrow says what they are.
-    public static func installedForHome(_ items: [LibraryItem]) -> [LibraryItem] {
+    /// The order shared by the Home shelf and sidebar: played games keep their most recent
+    /// position until another game is played. Games with no play history follow by title.
+    public static func installedForHome(_ items: [LibraryItem], title: (LibraryItem) -> String = { $0.title }) -> [LibraryItem] {
         items.filter(\.installedAnywhere).sorted { a, b in
             switch (a.lastPlayed, b.lastPlayed) {
             case let (x?, y?) where x != y: return x > y
             case (.some, .none): return true
             case (.none, .some): return false
-            default: return a.title.localizedCaseInsensitiveCompare(b.title) == .orderedAscending
+            default:
+                let order = title(a).localizedCaseInsensitiveCompare(title(b))
+                return order == .orderedSame ? a.id < b.id : order == .orderedAscending
             }
         }
     }
@@ -320,7 +324,8 @@ public enum LibraryIndex {
                 artworkWide: owned?.localHeader ?? primary.game.headerImage,
                 otherBottles: copies.map(\.bottle).filter { $0 != primary.bottle }.sorted(),
                 sizeOnDisk: primary.game.sizeOnDisk,
-                lastPlayed: [acfPlayed, recorded].compactMap { $0 }.max()))
+                lastPlayed: [acfPlayed, recorded].compactMap { $0 }.max(),
+                artworkHero: owned?.localHero, artworkIcon: owned?.icon))
         }
 
         // Steam games owned but not installed: one tile each, like Epic's, in the first bottle
@@ -334,7 +339,8 @@ public enum LibraryIndex {
                     source: .steam, id: id, title: game.name, bottleName: bottle.name,
                     installed: false, installedOnMac: onMac[game.appid] != nil, steamAppID: game.appid,
                     artworkTall: game.capsuleImage, artworkWide: game.headerImage,
-                    lastPlayed: [onMac[game.appid]?.lastPlayed, plays[id]?.lastPlayedAt].compactMap { $0 }.max()))
+                    lastPlayed: [onMac[game.appid]?.lastPlayed, plays[id]?.lastPlayedAt].compactMap { $0 }.max(),
+                    artworkHero: game.localHero, artworkIcon: game.icon))
             }
         }
 

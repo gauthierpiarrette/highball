@@ -7,6 +7,8 @@ public struct OwnedSteamGame: Sendable, Hashable {
     /// The client's own copies of the artwork in librarycache, when it has them.
     public var localCapsule: URL? = nil
     public var localHeader: URL? = nil
+    public var localHero: URL? = nil
+    public var icon: URL? = nil
     /// appinfo's `common.oslist` names macOS. Not proof of a Mac build that still runs (Portal's
     /// 32-bit one is still listed), only which games are worth asking the store about (MacFlagStore).
     public var listsMac = false
@@ -19,9 +21,11 @@ public struct OwnedSteamGame: Sendable, Hashable {
     public var steamCloud = false
 
     public init(appid: Int, name: String, localCapsule: URL? = nil, localHeader: URL? = nil, listsMac: Bool = false,
-                macBuild: MacAppInfoBuild = .absent, steamCloud: Bool = false, cachedAt: Date? = nil) {
+                macBuild: MacAppInfoBuild = .absent, steamCloud: Bool = false, cachedAt: Date? = nil,
+                localHero: URL? = nil, icon: URL? = nil) {
         self.appid = appid; self.name = name; self.localCapsule = localCapsule; self.localHeader = localHeader
         self.listsMac = listsMac; self.macBuild = macBuild; self.steamCloud = steamCloud; self.cachedAt = cachedAt
+        self.localHero = localHero; self.icon = icon
     }
 
     /// Local art first: newer apps keep theirs at hashed store paths, so the fixed CDN name
@@ -82,11 +86,16 @@ public enum SteamOwnedLibrary {
             if app.type?.lowercased() == "demo", let addedDemos, !addedDemos.contains(appid) { return nil }
             let folder = cache.appending(path: String(appid))
             let art = artwork(in: folder)
+            let icon = app.iconHash.flatMap { hash -> URL? in
+                guard hash.utf8.count == 40, hash.unicodeScalars.allSatisfy({ "0123456789abcdef".unicodeScalars.contains($0) }) else { return nil }
+                return art["\(hash).jpg"] ?? URL(string: "https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/\(appid)/\(hash).jpg")
+            }
             return OwnedSteamGame(appid: appid, name: name, localCapsule: art["library_600x900.jpg"],
                                   localHeader: art["library_header.jpg"] ?? art["header.jpg"],
                                   listsMac: app.oslist?.lowercased().contains("macos") ?? false,
                                   macBuild: app.macBuild, steamCloud: app.steamCloudQuota > 0,
-                                  cachedAt: try? folder.resourceValues(forKeys: [.creationDateKey]).creationDate)
+                                  cachedAt: try? folder.resourceValues(forKeys: [.creationDateKey]).creationDate,
+                                  localHero: art["library_hero.jpg"], icon: icon ?? art["logo.png"])
         }
         .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
@@ -134,6 +143,7 @@ public enum SteamAppInfo {
         public var steamCloudQuota: Int64 = 0
         /// `common.parent`: the full game a demo (or other child app) belongs to.
         public var parent: Int? = nil
+        public var iconHash: String? = nil
 
         public struct Depot: Sendable, Equatable {
             public let id: Int
@@ -203,7 +213,7 @@ public enum SteamAppInfo {
             apps[appid] = App(name: common?["name"]?.string, type: common?["type"]?.string, oslist: common?["oslist"]?.string,
                               osextended: common?["osextended"]?.string, macLaunchArchs: macArchs, depots: depots,
                               steamCloudQuota: Int64(info["ufs"]?.object?["quota"]?.string ?? "") ?? 0,
-                              parent: Int(common?["parent"]?.string ?? ""))
+                              parent: Int(common?["parent"]?.string ?? ""), iconHash: common?["icon"]?.string)
         }
         return apps
     }

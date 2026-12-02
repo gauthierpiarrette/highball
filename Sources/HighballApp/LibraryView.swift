@@ -5,21 +5,17 @@ import HighballKit
 /// for the whole app target.
 typealias LibraryItem = HighballKit.LibraryItem
 
-// One Library (Phase 2): the app's primary surface. One uniform cover grid across all
-// bottles and sources — store is a corner badge and a filter chip, never a section; the
-// bottle is a per-game property on the detail page, never the navigation.
-
+/// Home is a launcher; Library browses the full collection.
 struct LibraryView: View {
     @Environment(AppState.self) private var state
     @Environment(\.openSettings) private var openSettings
+    let isHome: Bool
     @State private var search = ""
+    @State private var selectedGame: LibraryItem?
+    @State private var selectedLauncherID: String?
     /// The chips stay as they were left: they reset on every start, which a player reported as a
     /// bug (Discord, 2026-10-05, 0.10.8).
     @AppStorage("library.sourceFilter") private var sourceFilter: LibrarySource?
-    /// Off by default since the Home row (highball#252): installed games lead the screen in their
-    /// own row, so the owned library below them is what the grid is for. On, it keeps every store
-    /// to its installed games alike; it used to let Epic's owned games through until touched, and
-    /// that read as a bug (highball#257).
     @AppStorage("library.installedOnly") private var installedOnly = false
     @AppStorage("library.verifiedOnly") private var verifiedOnly = false
     /// Steam games of one account only, under the Steam filter: "" all, else a 64-bit Steam ID
@@ -42,6 +38,9 @@ struct LibraryView: View {
     }
 
     private var filtered: [LibraryItem] {
+        if isHome {
+            return LibraryIndex.installedForHome(shown, title: state.displayTitle).filter(matchesSearch)
+        }
         let account = activeSteamAccount   // once, not per item
         return shown.filter { item in
             if let sourceFilter, item.source != sourceFilter { return false }
@@ -54,71 +53,77 @@ struct LibraryView: View {
             if verifiedOnly {
                 guard state.gameDB.entry(for: item)?.status == "verified-local" else { return false }
             }
-            if !search.isEmpty && !item.title.localizedCaseInsensitiveContains(search)
-                && !state.displayTitle(item).localizedCaseInsensitiveContains(search) { return false }
-            return true
+            return matchesSearch(item)
         }
     }
 
-    /// The Home row: installed games, the most recently played first (highball#252, the first
-    /// piece taken from PR #230). Only once the grid holds more than the row, with a handful of
-    /// games and nothing owned besides them the row would repeat every tile.
-    private var homeItems: [LibraryItem] {
-        let installed = LibraryIndex.installedForHome(shown)
-        guard shown.count > 6, shown.count > installed.count else { return [] }
-        return installed
+    private func matchesSearch(_ item: LibraryItem) -> Bool {
+        search.isEmpty || item.title.localizedCaseInsensitiveContains(search)
+            || state.displayTitle(item).localizedCaseInsensitiveContains(search)
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
-                filterBar
-                // Installed games first, large, with Play on the cover. The verdict stays under
-                // every cover, the grid below keeps every game, and the row steps aside as soon as
-                // a search or a filter is on.
-                if !homeItems.isEmpty && search.isEmpty && sourceFilter == nil && !installedOnly && !verifiedOnly && !macOnly && !showingHidden {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            HB.eyebrow(L("Installed games"))
-                            Text("\(homeItems.count)").font(.caption.monospaced()).foregroundStyle(.tertiary)
+        let results = filtered
+        GeometryReader { geometry in
+            let inset: CGFloat = 28
+            let gridSpacing: CGFloat = 16
+            let launcherWidth: CGFloat = 104
+            let columnCount = max(1, Int((geometry.size.width - 2 * inset + gridSpacing) / (launcherWidth + gridSpacing)))
+            let columns = isHome
+                ? Array(repeating: GridItem(.flexible(minimum: launcherWidth, maximum: 160), spacing: gridSpacing), count: columnCount)
+                : [GridItem(.adaptive(minimum: 140, maximum: 190), spacing: gridSpacing)]
+            ScrollViewReader { scroll in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 22) {
+                        if isHome && search.isEmpty {
+                            FeaturedGamesView(games: shown)
                         }
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            LazyHStack(spacing: 16) {
-                                ForEach(homeItems) { item in
-                                    LibraryTile(item: item, entry: entry(for: item), width: 176, playOnCover: true)
+                        if results.isEmpty {
+                            emptyState
+                        } else {
+                            LazyVGrid(columns: columns, spacing: 20) {
+                                ForEach(results) { item in
+                                    LibraryTile(item: item, entry: entry(for: item), isLauncher: isHome,
+                                                isSelected: selectedLauncherID == item.id,
+                                                select: { selectLauncher(item.id) },
+                                                openDetails: { selectLauncher(nil); selectedGame = item })
+                                        .frame(maxWidth: .infinity)
+                                        .id(item.id)
                                 }
                             }
-                            // Room inside the clip for a hovered tile's scale, stroke and shadow,
-                            // which the scroll view cut off at the top (2026-09-26). The negative
-                            // padding outside keeps the row where it was.
-                            .padding(.vertical, 14).padding(.horizontal, 10)
                         }
-                        .padding(.vertical, -14).padding(.horizontal, -10)
                     }
-                }
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        HB.eyebrow(L("Library"))
-                        Text("\(filtered.count)").font(.caption.monospaced()).foregroundStyle(.tertiary)
-                    }
-                    if filtered.isEmpty {
-                        emptyState
-                    } else {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 140, maximum: 190), spacing: 14)],
-                                  spacing: 18) {
-                            ForEach(filtered) { item in
-                                LibraryTile(item: item, entry: entry(for: item))
-                            }
+                    .padding(.horizontal, inset).padding(.top, 18).padding(.bottom, 40)
+                    .frame(maxWidth: .infinity, minHeight: isHome ? geometry.size.height : nil, alignment: .topLeading)
+                    .background {
+                        if isHome {
+                            HomeKeyboard(
+                                isEnabled: selectedLauncherID != nil,
+                                move: { direction in
+                                    moveLauncher(direction, results: results, columns: columnCount, scroll: scroll)
+                                },
+                                activate: { activateSelectedLauncher(in: results) },
+                                cancel: { selectLauncher(nil) })
+                                .frame(width: 0, height: 0)
+                                .allowsHitTesting(false)
                         }
                     }
                 }
             }
-            .padding(.horizontal, 28).padding(.top, 18).padding(.bottom, 40)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(BottleBackdrop())
+        .onChange(of: results.map(\.id)) { _, ids in
+            if let selectedLauncherID, !ids.contains(selectedLauncherID) { selectLauncher(nil) }
+        }
+        .onDisappear { if isHome { selectLauncher(nil) } }
+        .navigationTitle(isHome ? L("Home") : L("Library"))
         .searchable(text: $search, prompt: L("Search your games"))
+        .toolbar {
+            if !isHome {
+                ToolbarItem(placement: .automatic) { filterMenu }
+            }
+        }
         .navigationDestination(for: LibraryItem.self) { GameDetailView(passedItem: $0) }
+        .navigationDestination(item: $selectedGame) { GameDetailView(passedItem: $0) }
         #if DEBUG
         .navigationDestination(item: $debugGame) { GameDetailView(passedItem: $0) }
         .task {
@@ -131,40 +136,89 @@ struct LibraryView: View {
         #endif
     }
 
+    private func selectLauncher(_ id: String?) {
+        selectedLauncherID = id
+    }
+
+    /// Arrow keys move the selection, and Return or Space opens it. HomeKeyboard listens to the
+    /// window's key events, so focus never has to hop between tiles for navigation to keep working.
+    private func moveLauncher(_ direction: MoveCommandDirection, results: [LibraryItem], columns: Int, scroll: ScrollViewProxy) {
+        guard let selectedLauncherID,
+              let index = results.firstIndex(where: { $0.id == selectedLauncherID }) else { return }
+        let target = launcherDestination(from: index, direction: direction, columns: columns, count: results.count)
+        guard target != index else { return }
+        let id = results[target].id
+        selectLauncher(id)
+        scroll.scrollTo(id)
+    }
+
+    private func launcherDestination(from index: Int, direction: MoveCommandDirection, columns: Int, count: Int) -> Int {
+        switch direction {
+        case .left where index % columns > 0: return index - 1
+        case .right where index % columns < columns - 1 && index + 1 < count: return index + 1
+        case .up where index >= columns: return index - columns
+        case .down where index / columns < (count - 1) / columns: return min(index + columns, count - 1)
+        default: return index
+        }
+    }
+
+    private func activateSelectedLauncher(in results: [LibraryItem]) {
+        guard let selectedLauncherID,
+              let item = results.first(where: { $0.id == selectedLauncherID }) else { return }
+        let blocked = state.gameDB.entry(for: item)?.isBlocked == true
+        let playable = (state.prefersMacBuild(item) || (item.installed && !blocked)) && !state.busy
+        if playable && !state.isRunningNow(item) {
+            state.play(item)
+        } else {
+            selectLauncher(nil)
+            selectedGame = item
+        }
+    }
+
     private func entry(for item: LibraryItem) -> GameDBEntry? {
         state.gameDB.entry(for: item)
     }
 
-    private var filterBar: some View {
-        HStack(spacing: 8) {
-            FilterChip(label: L("All"), on: sourceFilter == nil) { sourceFilter = nil }
-            FilterChip(label: "Steam", on: sourceFilter == .steam) { sourceFilter = .steam }
-            // Steam's own sub-filter, with more than one Steam account on this Mac: whose games.
-            if sourceFilter == .steam, state.steamAccounts.count > 1 { steamAccountMenu }
-            FilterChip(label: "Epic", on: sourceFilter == .epic) { sourceFilter = .epic }
-            FilterChip(label: "GOG", on: sourceFilter == .gog) { sourceFilter = .gog }
-            // Only once Battle.net has installed something: most libraries never have a game from it.
-            if sourceFilter == .battlenet || state.libraryItems.contains(where: { $0.source == .battlenet }) {
-                FilterChip(label: "Battle.net", on: sourceFilter == .battlenet) { sourceFilter = .battlenet }
+    private var filterMenu: some View {
+        let active = sourceFilter != nil || installedOnly || verifiedOnly || macOnly || showingHidden
+        return Menu {
+            Picker(L("Source"), selection: $sourceFilter) {
+                Text(L("All")).tag(nil as LibrarySource?)
+                Text("Steam").tag(Optional(LibrarySource.steam))
+                Text("Epic").tag(Optional(LibrarySource.epic))
+                Text("GOG").tag(Optional(LibrarySource.gog))
+                if sourceFilter == .battlenet || state.libraryItems.contains(where: { $0.source == .battlenet }) {
+                    Text("Battle.net").tag(Optional(LibrarySource.battlenet))
+                }
+                Text(L("Programs")).tag(Optional(LibrarySource.pin))
             }
-            FilterChip(label: L("Programs"), on: sourceFilter == .pin) { sourceFilter = .pin }
-            Divider().frame(height: 16)
-            FilterChip(label: L("Installed"), on: installedOnly) { installedOnly.toggle() }
-            FilterChip(label: L("Verified"), on: verifiedOnly) { verifiedOnly.toggle() }
-            FilterChip(label: "Mac", symbol: "apple.logo", on: macOnly) { macOnly.toggle() }
-                .help(L("Games with a native Mac version, which runs without Wine."))
-            // Only once a game in the library is hidden: the chip is the way back to it.
+            .pickerStyle(.inline)
+            if sourceFilter == .steam, state.steamAccounts.count > 1 {
+                Divider()
+                Picker(L("All Steam accounts"), selection: $steamAccount) {
+                    Text(L("All Steam accounts")).tag("")
+                    ForEach(state.steamAccounts, id: \.id) { account in
+                        Text(account.displayName).tag(String(account.id))
+                    }
+                }
+            }
+            Divider()
+            Toggle(L("Installed"), isOn: $installedOnly)
+            Toggle(L("Verified"), isOn: $verifiedOnly)
+            Toggle("Mac", isOn: $macOnly)
             if showingHidden || state.libraryItems.contains(where: state.isHidden) {
-                FilterChip(label: L("Hidden"), on: showingHidden) { showingHidden.toggle() }
-                    .help(L("Shows the games you hid. Show in library on a game's menu brings it back."))
+                Toggle(L("Hidden"), isOn: $showingHidden)
             }
-            Spacer()
+        } label: {
+            Label(L("Filters"), systemImage: active ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
         }
     }
 
     @ViewBuilder private var emptyState: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if state.libraryItems.isEmpty && state.libraryLoading {
+            if !search.isEmpty {
+                ContentUnavailableView.search(text: search)
+            } else if state.libraryItems.isEmpty && state.libraryLoading {
                 ProgressView(L("Finding your games…"))
                     .frame(maxWidth: .infinity, minHeight: 160)
                     .foregroundStyle(.secondary)
@@ -190,6 +244,8 @@ struct LibraryView: View {
                 }
             } else if state.libraryItems.isEmpty {
                 whereAreYourGames
+            } else if isHome {
+                ContentUnavailableView(L("No installed games"), systemImage: "square.grid.2x2")
             } else if let source = sourceFilter, unconnected(source) {
                 // A store's tab with nothing from that store and no account connected: the way in,
                 // where "Nothing matches" said nothing about it (highball#604).
@@ -214,17 +270,12 @@ struct LibraryView: View {
     /// installed unasked, and a GOG or standalone user never waits for its first boot.
     private var whereAreYourGames: some View {
         VStack(alignment: .center, spacing: 22) {
-            VStack(spacing: 6) {
-                Text(L("Where are your games?")).font(.title.weight(.semibold))
-                Text(L("Pick one to start. You can add the others any time.")).foregroundStyle(.secondary)
-            }
-            // Four cards in a row where the window is wide enough, two by two where it isn't.
+            Text(L("Where are your games?")).font(.title.weight(.semibold))
+            // Four cards in a row where there is room; fewer columns beside a wide sidebar.
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .top, spacing: 14) { sourceCards }
-                LazyVGrid(columns: [GridItem(.fixed(250), spacing: 14), GridItem(.fixed(250), spacing: 14)], spacing: 14) { sourceCards }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 250), spacing: 14)], spacing: 14) { sourceCards }
             }
-            Text(L("Battle.net, the EA app, Ubisoft Connect and Rockstar are under Add games."))
-                .font(.caption).foregroundStyle(.tertiary)
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 40)
@@ -243,20 +294,17 @@ struct LibraryView: View {
     }
 
     private var steamCard: some View {
-        sourceCard(symbol: "gamecontroller.fill", accent: true, title: L("Steam"),
-                   text: L("Install Steam and sign in. Your Steam library shows up here. Its first start takes 15 to 25 minutes."),
+        sourceCard(symbol: "gamecontroller.fill", title: L("Steam"),
                    button: state.defaultBottle.map(state.steamInstalled) == true ? L("Open Steam") : L("Install Steam")) { state.installSteam() }
     }
 
     private var epicCard: some View {
-        sourceCard(symbol: "bag.fill", accent: false, title: L("Epic Games"),
-                   text: L("Connect your Epic account. Your games install straight into Highball."),
+        sourceCard(symbol: "bag.fill", title: L("Epic Games"),
                    button: L("Connect Epic")) { state.showEpicSignIn = true }
     }
 
     private var gogCard: some View {
-        sourceCard(symbol: "g.circle.fill", accent: false, title: "GOG",
-                   text: L("Connect your GOG account. Your games install straight into Highball."),
+        sourceCard(symbol: "g.circle.fill", title: "GOG",
                    button: L("Connect GOG")) { state.showGOGSignIn = true }
     }
 
@@ -264,30 +312,19 @@ struct LibraryView: View {
         steamCard
         epicCard
         gogCard
-        sourceCard(symbol: "folder.fill", accent: false, title: L("A Windows program I have"),
-                   text: L("An installer or game from your Mac. Or drop it onto this window."),
+        sourceCard(symbol: "folder.fill", title: L("A Windows program I have"),
                    button: L("Choose a file…")) { state.chooseProgramToRun() }
     }
 
-    private func sourceCard(symbol: String, accent: Bool, title: String, text: String, button: String, action: @escaping () -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Image(systemName: symbol).font(.title3)
-                .frame(width: 42, height: 42)
-                .background(Circle().fill(accent ? HB.amber : Color.white.opacity(0.08)))
-                .foregroundStyle(accent ? Color.black : Color.secondary)
-            Text(title).font(.headline)
-            Text(text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            if accent {
-                Button(button, action: action).buttonStyle(.borderedProminent).tint(HB.amber).disabled(state.busy)
-            } else {
-                Button(button, action: action).buttonStyle(.bordered).disabled(state.busy)
-            }
+    private func sourceCard(symbol: String, title: String, button: String, action: @escaping () -> Void) -> some View {
+        GroupBox {
+            Button(button, action: action)
+                .disabled(state.busy)
+                .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+        } label: {
+            Label(title, systemImage: symbol)
         }
-        .padding(18)
-        .frame(width: 250, height: 230, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 12).fill(HB.card))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(accent ? HB.amber.opacity(0.5) : HB.cardStroke))
+        .frame(idealWidth: 250, maxWidth: 250)
     }
 }
 
@@ -295,36 +332,9 @@ extension LibraryView {
     /// The account filter in force: only under the Steam filter, so other stores' games never mix
     /// in; nil when it is off, or when what was picked no longer applies (one account left, or the
     /// picked one gone), so a stale choice never empties the library.
-    var activeSteamAccount: UInt64? {
+    private var activeSteamAccount: UInt64? {
         guard sourceFilter == .steam, state.steamAccounts.count > 1, let id = UInt64(steamAccount) else { return nil }
         return state.steamAccountName(id) != nil ? id : nil
-    }
-
-    private var steamAccountLabel: String {
-        activeSteamAccount.flatMap { state.steamAccountName($0) } ?? L("All Steam accounts")
-    }
-
-    var steamAccountMenu: some View {
-        Menu {
-            Button(L("All Steam accounts")) { steamAccount = "" }
-            Divider()
-            ForEach(state.steamAccounts, id: \.id) { account in
-                Button(account.displayName) { steamAccount = String(account.id) }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "person.crop.circle").font(.system(size: 11, weight: .semibold))
-                Text(steamAccountLabel)
-                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
-            }
-            .font(.system(size: 12.5, weight: .semibold))
-            .padding(.horizontal, 12).padding(.vertical, 4)
-            .background(Capsule().fill(activeSteamAccount == nil ? HB.card : HB.amber))
-            .overlay(Capsule().stroke(activeSteamAccount == nil ? HB.cardStroke : HB.amber))
-            .foregroundStyle(activeSteamAccount == nil ? .secondary : Color(red: 0.13, green: 0.08, blue: 0.01))
-        }
-        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-        .help(L("Steam games of one account on this Mac: the one that installed them, or was signed in when they appeared. A game with no sign of whose it is shows under every account."))
     }
 }
 
@@ -349,141 +359,87 @@ struct FilterChip: View {
     }
 }
 
-/// The 2:3 portrait cover tile. Not GameCard: portrait geometry, title below the art,
-/// click = detail, hover-play = launch.
+/// The launcher and cover grid share game actions and install status.
 struct LibraryTile: View {
     @Environment(AppState.self) private var state
     let item: LibraryItem
     let entry: GameDBEntry?
-    var width: CGFloat? = nil
-    /// The Home row shows Play on the cover without a hover, as a visible control, where the
-    /// grid keeps it for the hover so covers stay clean at a glance.
-    var playOnCover = false
-    @State private var hovering = false
+    let isLauncher: Bool
+    let isSelected: Bool
+    let select: () -> Void
+    let openDetails: () -> Void
     @State private var coverDropTargeted = false
 
     private var blocked: Bool { entry?.isBlocked == true }
     /// Anti-cheat blocks the Windows build only: a native Mac one plays.
     private var playable: Bool { (state.prefersMacBuild(item) || (item.installed && !blocked)) && !state.busy }
 
-    var body: some View {
-        NavigationLink(value: item) {
-            VStack(alignment: .leading, spacing: 6) {
-                ZStack {
-                    CoverArt(item: item)
-                        .saturation(blocked && !item.installedOnMac ? 0.15 : (item.installedAnywhere ? 1 : 0.45))
-                        .brightness(item.installedAnywhere ? 0 : -0.08)
-                    // The hover Play of the grid. A Home row tile keeps its corner Play instead: the
-                    // button jumping from the corner to the middle under the pointer read as odd
-                    // (Discord, 2026-10-05).
-                    if hovering && playable && !playOnCover {
-                        ZStack {
-                            Color.black.opacity(0.25)
-                            Button { hovering = false; state.play(item) } label: {
-                                ZStack {
-                                    Circle().fill(HB.amber).frame(width: 44, height: 44)
-                                        .shadow(color: .black.opacity(0.45), radius: 9, y: 3)
-                                    Image(systemName: "play.fill")
-                                        .font(.system(size: 17, weight: .bold))
-                                        .foregroundStyle(Color(red: 0.13, green: 0.08, blue: 0.01))
-                                        .offset(x: 1)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .transition(.opacity)
-                    }
-                    SourceBadge(source: item.source, mac: state.macSteamBuild(for: item), macListed: state.macListed(item),
-                                macInstalled: (item.source == .gog || item.source == .epic) && item.installedOnMac)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .padding(6)
-                    if let appid = item.steamAppID, state.session(forAppID: appid) != nil {
-                        Text(L("Running"))
-                            .font(.system(size: 9, weight: .bold))
-                            .padding(.horizontal, 6).padding(.vertical, 3)
-                            .background(HB.good.opacity(0.9), in: Capsule())
-                            .foregroundStyle(.black)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                            .padding(6)
-                    }
-                    if !item.installedAnywhere {
-                        // A program you added whose file is gone has nothing to download: say so
-                        // instead (highball#269).
-                        Group {
-                            if item.source == .pin {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .help(L("This program's file isn't there. Plug in the drive it is on, or remove it from the environment's programs."))
-                            } else {
-                                Image(systemName: "arrow.down.circle.fill")
-                            }
-                        }
-                        .foregroundStyle(.white.opacity(0.85))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                        .padding(6)
-                    }
-                    // The visible Play of the Home row, bottom right, clear of the badge and of
-                    // the Running pill. It stays there while the pointer is in.
-                    if playOnCover && playable && !isRunning {
-                        Button { state.play(item) } label: {
-                            ZStack {
-                                Circle().fill(HB.amber).frame(width: 34, height: 34)
-                                    .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
-                                Image(systemName: "play.fill")
-                                    .font(.system(size: 13, weight: .bold))
-                                    .foregroundStyle(Color(red: 0.13, green: 0.08, blue: 0.01))
-                                    .offset(x: 1)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(String(format: L("Play %@"), state.displayTitle(item)))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                        .padding(8)
-                    }
-                }
-                .aspectRatio(2 / 3, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 9))
-                .contentShape(RoundedRectangle(cornerRadius: 9))   // hits stop where the cover is drawn, see CoverArt
-                // An image dropped on the tile becomes the cover, so nobody has to walk a file
-                // browser for it (highball#175). Only images are claimed here, so a dropped
-                // Windows program still reaches the window's own handler and runs.
-                .onDrop(of: [.image], isTargeted: $coverDropTargeted) { providers in
-                    state.acceptCoverDrop(providers, for: item)
-                }
-                .overlay(RoundedRectangle(cornerRadius: 9)
-                    .stroke(coverDropTargeted ? HB.amber : (hovering ? HB.amber.opacity(0.55) : HB.cardStroke),
-                            lineWidth: coverDropTargeted ? 2 : 1))
-                .scaleEffect(hovering ? 1.02 : 1)
-                .shadow(color: .black.opacity(hovering ? 0.4 : 0.2), radius: hovering ? 12 : 5, y: 3)
+    private var title: String { state.displayTitle(item) }
 
-                Text(state.displayTitle(item))
-                    .font(.system(size: 12, weight: .semibold))
-                    .lineLimit(1)
-                    .foregroundStyle(.primary)
-                // Always reserve the verdict line: cells without one were shorter, and
-                // LazyVGrid centers cells vertically, so those covers sank below the row.
-                Text(verdict?.0 ?? " ")
-                    .font(.system(size: 9, weight: .semibold).monospaced())
-                    .foregroundStyle(verdict?.1 ?? .clear)
+    private var launcherLabel: some View {
+        VStack(spacing: 7) {
+            GameIcon(game: item, size: 64)
+                .padding(4)
+                .background {
+                    if isSelected { RoundedRectangle(cornerRadius: 18).fill(Color.accentColor.opacity(0.28)) }
+                }
+            Text(title).font(.callout).lineLimit(1)
+                .padding(.horizontal, 6).padding(.vertical, 2)
+                .background {
+                    if isSelected { Capsule().fill(Color.accentColor.opacity(0.28)) }
+                }
+        }
+        .contentShape(Rectangle())
+    }
+
+    private var coverLink: some View {
+        NavigationLink(value: item) {
+            VStack(alignment: .leading, spacing: 5) {
+                let custom = state.coverStore.coverURL(for: item.id)
+                GameArtwork(urls: [item.artworkTall, item.artworkWide], fallback: "gamecontroller",
+                            localOverride: custom, coverVersion: state.coverVersion)
+                    .aspectRatio(2 / 3, contentMode: .fit)
+                    .clipShape(.rect(cornerRadius: 8))
+                    .overlay {
+                        if coverDropTargeted {
+                            RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 2)
+                        }
+                    }
+                    .onDrop(of: [.image], isTargeted: $coverDropTargeted) { state.acceptCoverDrop($0, for: item) }
+                Text(title).font(.headline).lineLimit(1)
+                HStack(spacing: 4) {
+                    if item.installedOnMac || state.macSteamBuild(for: item) != nil || state.macListed(item) {
+                        Image(systemName: "apple.logo")
+                    }
+                    Text(item.source.displayName)
+                    if !item.installedAnywhere {
+                        Image(systemName: item.source == .pin ? "exclamationmark.triangle" : "arrow.down.circle")
+                    }
+                    if isRunning {
+                        Text(L("Running"))
+                    } else if let verdict {
+                        Text(verdict.0).foregroundStyle(verdict.1)
+                    }
+                }
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
-            .frame(width: width)
+        }
+    }
+
+    var body: some View {
+        Group {
+            if isLauncher {
+                Button(action: clickLauncher) { launcherLabel }
+                    // The Home grid owns focus and the arrow keys; a tile click only selects.
+                    .focusable(false)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .accessibilityAction { activateLauncher() }
+            } else {
+                coverLink
+            }
         }
         .buttonStyle(.plain)
-        .animation(.spring(duration: 0.2), value: hovering)
-        // Continuous hover, not onHover: onHover only reports crossing the tile's edge, so a
-        // game started from the play button took the screen with the pointer still inside, the
-        // exit never came, and the play button stayed on that tile after coming back, while the
-        // tile actually under the pointer stayed dark until it was left and re-entered
-        // (highball#224). Leaving the app also clears it.
-        .onContinuousHover { phase in
-            switch phase {
-            case .active: if !hovering { hovering = true }
-            case .ended: hovering = false
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
-            hovering = false
-        }
-        .help(Self.tooltip(entry?.notes) ?? item.title)
+        .help(title)
         // The rename field, on the tile being renamed only. A blank name is a reset.
         .alert(L("Rename"), isPresented: Binding(get: { state.renaming?.id == item.id },
                                                   set: { if !$0 { state.renaming = nil } })) {
@@ -494,6 +450,7 @@ struct LibraryTile: View {
             Text(String(format: L("The store keeps calling it %@. Leave the field empty to go back to that name."), item.title))
         }
         .contextMenu {
+            if isLauncher { Button(L("View game"), action: openDetails) }
             if let appid = item.steamAppID, let running = state.session(forAppID: appid) {
                 Button(L("Stop")) { state.stopSession(running) }
             } else if playable { Button(L("Play")) { state.play(item) } }
@@ -556,119 +513,48 @@ struct LibraryTile: View {
                     .disabled(state.busy || state.isRunningNow(item))
             }
         }
-        .accessibilityLabel("\(item.title), \(item.source.rawValue)\(item.installedOnMac ? ", " + (item.source == .steam ? L("Installed in Steam for Mac") : L("Mac version installed")) : item.installed ? "" : ", " + L("Not installed"))")
+    }
+
+    private func clickLauncher() {
+        if let event = NSApp.currentEvent, event.type == .leftMouseUp || event.type == .leftMouseDown {
+            if event.clickCount == 2 {
+                activateLauncher()
+            } else {
+                select()
+            }
+        } else {
+            activateLauncher()
+        }
+    }
+
+    private func activateLauncher() {
+        select()
+        if playable && !isRunning { state.play(item) } else { openDetails() }
     }
 
     private var verdict: (String, Color)? { verdictLabel(entry?.status) }
-    private var isRunning: Bool { item.steamAppID.map { state.session(forAppID: $0) != nil } ?? false }
+    private var isRunning: Bool { state.isRunningNow(item) }
 }
 
 /// Shared verdict mapping (was embedded in GameCard).
 func verdictLabel(_ status: String?) -> (String, Color)? {
     switch status {
     case "verified-local": return (L("Verified"), HB.good)
-    case "reported-upstream": return (L("Reported"), Color(red: 0.55, green: 0.70, blue: 0.90))
+    case "reported-upstream": return (L("Reported"), .secondary)
     case "community": return (L("Community"), HB.warn)
     case let s? where s.hasPrefix("blocked-"): return (L("Blocked"), HB.bad)
     default: return nil
     }
 }
 
-struct SourceBadge: View {
-    let source: LibrarySource
-    /// A native Mac build on Steam (MacSteamBuild): an Apple logo in front of the label, and the
-    /// whole badge lit when Steam for Mac has it installed.
-    var mac: MacSteamBuild? = nil
-    /// GOG's or Epic's catalog lists a Mac version (LibraryItem.macListed): the logo, unlit.
-    var macListed = false
-    /// That Mac version is installed (a GOG Mac build): the badge lit, as for Steam for Mac.
-    var macInstalled = false
-    private var label: String {
-        switch source { case .steam: "STEAM"; case .epic: "EPIC"; case .gog: "GOG"; case .pin: "EXE"; case .battlenet: "BATTLE.NET" }
-    }
-    private var lit: Bool { mac == .installed || macInstalled }
-    var body: some View {
-        HStack(spacing: 3) {
-            if mac != nil || macListed || macInstalled { Image(systemName: "apple.logo").font(.system(size: 8, weight: .semibold)) }
-            Text(label)
+extension LibrarySource {
+    var displayName: String {
+        switch self {
+        case .steam: "Steam"
+        case .epic: "Epic"
+        case .gog: "GOG"
+        case .pin: L("Windows program")
+        case .battlenet: "Battle.net"
         }
-            .font(.system(size: 8.5, weight: lit ? .bold : .medium).monospaced())
-            .kerning(0.4)
-            .padding(.horizontal, 5).padding(.vertical, 2)
-            .background(RoundedRectangle(cornerRadius: 4).fill(lit ? .white.opacity(0.92) : .black.opacity(0.55)))
-            .overlay(RoundedRectangle(cornerRadius: 4).stroke(.white.opacity(lit ? 0 : 0.18), lineWidth: 0.5))
-            .foregroundStyle(lit ? .black : .white.opacity(0.92))
-            .help(macInstalled ? L("Mac version installed") : lit ? L("Installed in Steam for Mac") : mac != nil ? L("Native Mac build on Steam")
-                  : macListed ? (source == .gog ? L("GOG lists a Mac version") : L("Epic lists a Mac version")) : "")
-    }
-}
-
-/// Portrait cover with a fallback chain: tall art → wide art scaled to fill → placeholder.
-/// AsyncImage can't chain URLs itself, so the state walks the chain on failure. Steam's
-/// library_600x900 404s for some older appids — the fallback is not optional polish.
-struct CoverArt: View {
-    @Environment(AppState.self) private var state
-    let item: LibraryItem
-    @State private var stage = 0
-
-    private var url: URL? {
-        switch stage {
-        case 0: item.artworkTall ?? item.artworkWide
-        case 1: item.artworkTall != nil ? item.artworkWide : nil
-        default: nil
-        }
-    }
-
-    var body: some View {
-        // The tile takes the size its parent proposes; the image lives in an overlay, so its
-        // own dimensions never take part in layout and the crop is a plain clip. The previous
-        // GeometryReader-and-frame form rendered nothing on a macOS 27 beta for any image whose
-        // aspect was not exactly 2:3 (#64): a chosen cover, or Steam's wide fallback art.
-        Color.clear
-            .overlay {
-                // A user-chosen cover always wins (coverVersion invalidates after changes).
-                if let custom = state.coverStore.coverURL(for: item.id),
-                   let image = NSImage(contentsOf: custom) {
-                    Image(nsImage: image).resizable().scaledToFill().id(state.coverVersion)
-                } else if let url {
-                    AsyncImage(url: url) { phase in
-                        switch phase {
-                        case .success(let image):
-                            image.resizable().scaledToFill()
-                        case .failure:
-                            placeholder.onAppear { stage += 1 }
-                        default:
-                            Rectangle().fill(HB.card)
-                        }
-                    }
-                } else {
-                    placeholder
-                }
-            }
-            .clipped()
-            // clipped() trims the drawing, not hit testing: a wide cover scaled to fill (Steam's
-            // fallback art, Half-Life 2's demo, Heartopia) still caught the pointer over the
-            // neighbouring tiles, so the tile to the left showed the next one's play button and
-            // its clicks went nowhere (seen on an M4, 2026-10-01). Hits stop at the visible cover.
-            .contentShape(Rectangle())
-    }
-
-    private var placeholder: some View {
-        ZStack {
-            LinearGradient(colors: [HB.card, HB.ground], startPoint: .top, endPoint: .bottom)
-            Text(String(item.title.prefix(1)))
-                .font(.system(size: 34, weight: .bold, design: .rounded))
-                .foregroundStyle(.quaternary)
-        }
-    }
-}
-
-extension LibraryTile {
-    /// A tooltip is a glance, not the whole entry: the first sentence of the notes, capped.
-    static func tooltip(_ notes: String?) -> String? {
-        guard let notes, !notes.isEmpty else { return nil }
-        let first = notes.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: true).first.map(String.init) ?? notes
-        let sentence = first.trimmingCharacters(in: .whitespaces) + "."
-        return sentence.count <= 160 ? sentence : String(sentence.prefix(157)).trimmingCharacters(in: .whitespaces) + "…"
     }
 }

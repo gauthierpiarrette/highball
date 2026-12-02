@@ -16,6 +16,9 @@ public struct SteamGameDetails: Codable, Sendable, Equatable {
     public let publishers: [String]
     public let genres: [String]
     public let releaseDate: String?
+    public let website: URL?
+    public let supportsWindows: Bool?
+    public let supportsMac: Bool?
 
     public var storeURL: URL { URL(string: "https://store.steampowered.com/app/\(appID)/")! }
 
@@ -32,6 +35,7 @@ public struct SteamGameDetails: Codable, Sendable, Equatable {
         var seen = Set<URL>()
         let release = fields["release_date"] as? [String: Any]
         let date = (release?["date"] as? String).map(plainText)
+        let platforms = fields["platforms"] as? [String: Bool]
         return Self(appID: appID,
                     summary: plainText(fields["short_description"] as? String ?? ""),
                     description: plainText(fields["about_the_game"] as? String ?? ""),
@@ -40,7 +44,17 @@ public struct SteamGameDetails: Codable, Sendable, Equatable {
                     developers: (fields["developers"] as? [String] ?? []).map(plainText),
                     publishers: (fields["publishers"] as? [String] ?? []).map(plainText),
                     genres: (fields["genres"] as? [[String: Any]] ?? []).compactMap { ($0["description"] as? String).map(plainText) },
-                    releaseDate: date?.isEmpty == false ? date : nil)
+                    releaseDate: date?.isEmpty == false ? date : nil,
+                    website: websiteURL(fields["website"] as? String),
+                    supportsWindows: platforms?["windows"],
+                    supportsMac: platforms?["mac"])
+    }
+
+    private static func websiteURL(_ text: String?) -> URL? {
+        guard let text, let url = URL(string: text), let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http", let host = url.host, !host.isEmpty,
+              url.user == nil, url.password == nil else { return nil }
+        return url
     }
 
     private static func imageURL(_ text: String?) -> URL? {

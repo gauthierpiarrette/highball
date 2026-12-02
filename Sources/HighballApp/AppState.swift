@@ -166,6 +166,8 @@ final class AppState {
     }
     var rendererTrial: RendererTrial?
 
+    /// Which Game Settings window owns shared prompts. nil means the library window does.
+    var gameSettingsPresenter: UUID?
     /// Graphics modes chosen per game (library id), the store's copy for the views.
     var libraryOverrides: [String: Renderer] = [:]
     func rendererOverride(for item: LibraryItem) -> Renderer? { libraryOverrides[item.id] }

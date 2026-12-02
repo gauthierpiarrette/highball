@@ -7,6 +7,7 @@ import HighballKit
 struct GraphicsModePicker: View {
     @Environment(AppState.self) private var state
     let bottle: Bottle
+    var showsExplanation = true
 
     private var live: Bottle { state.bottles.first { $0.name == bottle.name } ?? bottle }
     // Listed when the engine ships it, licence accepted or not: picking it with the licence
@@ -39,10 +40,12 @@ struct GraphicsModePicker: View {
                 }
                 .labelsHidden().frame(maxWidth: 260)
             }
-            Text(live.settings.rendererExplicit
-                 ? String(format: L("%@ for every game in this environment, whatever the database says. A game that only has DirectX 12 still gets a mode that has it."), GamePageCopy.plainName(live.settings.renderer))
-                 : String(format: L("The mode verified for each game; %@ for games without a verdict."), GamePageCopy.plainName(live.settings.renderer)))
-                .font(.caption).foregroundStyle(.secondary)
+            if showsExplanation {
+                Text(live.settings.rendererExplicit
+                     ? String(format: L("%@ for every game in this environment, whatever the database says. A game that only has DirectX 12 still gets a mode that has it."), GamePageCopy.plainName(live.settings.renderer))
+                     : String(format: L("The mode verified for each game; %@ for games without a verdict."), GamePageCopy.plainName(live.settings.renderer)))
+                     .font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 }
