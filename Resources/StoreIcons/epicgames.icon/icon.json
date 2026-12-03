@@ -1,0 +1,12 @@
+{
+  "fill": { "automatic-gradient": "srgb:0.26,0.26,0.26,1.0" },
+  "groups": [{
+    "layers": [{
+      "image-name": "epicgames.svg",
+      "name": "Epic Games",
+      "position": { "scale": 25, "translation-in-points": [0, 0] }
+    }],
+    "specular": false
+  }],
+  "supported-platforms": { "squares": "shared" }
+}

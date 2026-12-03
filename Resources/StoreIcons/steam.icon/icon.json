@@ -1,0 +1,12 @@
+{
+  "fill": { "automatic-gradient": "srgb:0.13,0.37,0.56,1.0" },
+  "groups": [{
+    "layers": [{
+      "image-name": "steam.svg",
+      "name": "Steam",
+      "position": { "scale": 25, "translation-in-points": [0, 0] }
+    }],
+    "specular": false
+  }],
+  "supported-platforms": { "squares": "shared" }
+}

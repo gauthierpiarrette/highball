@@ -103,9 +103,9 @@ cp spike/engine-manifest.json "$APP/Contents/Resources/engine-manifest.json"
 # Other engines the app can offer (previous ones for rollback, candidates for Advanced).
 if ls spike/engines/*.json >/dev/null 2>&1; then mkdir -p "$APP/Contents/Resources/engines"; cp spike/engines/*.json "$APP/Contents/Resources/engines/"; fi
 cp spike/d3dmetal-license.txt "$APP/Contents/Resources/d3dmetal-license.txt"
-# White brand marks for the Store rows when the Mac app's own icon is not installed.
+# Store icon layers also serve as fallbacks for debug builds made with older actool.
 mkdir -p "$APP/Contents/Resources/StoreIcons"
-cp Resources/StoreIcons/*.svg "$APP/Contents/Resources/StoreIcons/"
+cp Resources/StoreIcons/*.icon/Assets/*.svg "$APP/Contents/Resources/StoreIcons/"
 # cabextract for winetricks (the core fonts tweak needs it and macOS has none, highball#96), built
 # from its pinned source by spike/tools/build-cabextract.sh, GPL-3.0-or-later, licence shipped beside it.
 spike/tools/build-cabextract.sh >/dev/null 2>&1 || { echo "error: could not build cabextract (spike/tools/build-cabextract.sh)" >&2; exit 1; }
@@ -164,12 +164,13 @@ if [ -d "$DBDIR" ]; then mkdir -p "$APP/Contents/Resources/db-games"; cp "$DBDIR
 # macOS 27 this icon draws the same without it (2026-10-19).
 cp Resources/AppIcon.icns Resources/AppIcon.png "$APP/Contents/Resources/"
 ICONTMP=$(mktemp -d)
-if xcrun actool "$PWD/Resources/AppIcon.icon" --compile "$ICONTMP" --platform macosx --minimum-deployment-target "$MIN_MACOS" \
-     --app-icon AppIcon --output-partial-info-plist "$ICONTMP/partial.plist" >"$ICONTMP/actool.log" 2>&1 && [ -f "$ICONTMP/Assets.car" ]; then
+if xcrun actool "$PWD/Resources/AppIcon.icon" "$PWD"/Resources/StoreIcons/*.icon \
+     --compile "$ICONTMP" --platform macosx --minimum-deployment-target "$MIN_MACOS" \
+     --app-icon AppIcon --include-all-app-icons --output-partial-info-plist "$ICONTMP/partial.plist" >"$ICONTMP/actool.log" 2>&1 && [ -f "$ICONTMP/Assets.car" ]; then
   cp "$ICONTMP/Assets.car" "$APP/Contents/Resources/"
 elif [ "$CONFIG" = release ]; then
   cat "$ICONTMP/actool.log" >&2; rm -rf "$ICONTMP"
-  echo "error: actool could not compile Resources/AppIcon.icon; a release needs Xcode 26 or later" >&2; exit 1
+  echo "error: actool could not compile the .icon assets; a release needs Xcode 26 or later" >&2; exit 1
 else
   echo "note: actool could not compile Resources/AppIcon.icon, so this debug build has only the flat icns; it needs Xcode 26 or later"
 fi

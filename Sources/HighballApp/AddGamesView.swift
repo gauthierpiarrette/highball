@@ -115,7 +115,7 @@ private enum StoreApp: String, Identifiable {
         }
     }
 
-    /// The white brand mark bundled in Resources/StoreIcons; nil for the Windows program entry.
+    /// The Icon Composer asset name and SVG fallback; nil for the Windows program entry.
     var brandIconName: String? {
         switch self {
         case .steam: "steam"
@@ -146,13 +146,13 @@ private enum StoreApp: String, Identifiable {
 private struct StoreAppIcon: View {
     let app: StoreApp
     let size: CGFloat
-    @State private var nativeIcon: NSImage?
+    @State private var appIcon: NSImage?
     @State private var brandIcon: NSImage?
 
     var body: some View {
         Group {
-            if let nativeIcon {
-                Image(nsImage: nativeIcon).resizable().scaledToFit()
+            if let appIcon {
+                Image(nsImage: appIcon).resizable().scaledToFit()
             } else {
                 RoundedRectangle(cornerRadius: size * 0.23)
                     .fill(app.color.gradient)
@@ -171,8 +171,13 @@ private struct StoreAppIcon: View {
         .frame(width: size, height: size)
         .accessibilityHidden(true)
         .task(id: app) {
-            nativeIcon = app.macBundleID.flatMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
+            appIcon = app.macBundleID.flatMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }
                 .map { NSWorkspace.shared.icon(forFile: $0.path) }
+                ?? app.brandIconName.flatMap { Bundle.main.image(forResource: NSImage.Name($0)) }
+            guard appIcon == nil else {
+                brandIcon = nil
+                return
+            }
             brandIcon = app.brandIconName.flatMap { name in
                 Bundle.main.url(forResource: name, withExtension: "svg", subdirectory: "StoreIcons")
                     .flatMap { NSImage(contentsOf: $0) }

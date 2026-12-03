@@ -1,0 +1,12 @@
+{
+  "fill": { "automatic-gradient": "srgb:0.77,0.23,0.28,1.0" },
+  "groups": [{
+    "layers": [{
+      "image-name": "ea.svg",
+      "name": "EA",
+      "position": { "scale": 25, "translation-in-points": [0, 0] }
+    }],
+    "specular": false
+  }],
+  "supported-platforms": { "squares": "shared" }
+}

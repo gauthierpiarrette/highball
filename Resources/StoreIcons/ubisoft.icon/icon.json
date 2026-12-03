@@ -1,0 +1,12 @@
+{
+  "fill": { "automatic-gradient": "srgb:0.27,0.39,0.67,1.0" },
+  "groups": [{
+    "layers": [{
+      "image-name": "ubisoft.svg",
+      "name": "Ubisoft",
+      "position": { "scale": 25, "translation-in-points": [0, 0] }
+    }],
+    "specular": false
+  }],
+  "supported-platforms": { "squares": "shared" }
+}

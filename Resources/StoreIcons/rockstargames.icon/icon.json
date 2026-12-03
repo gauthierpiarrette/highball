@@ -1,0 +1,12 @@
+{
+  "fill": { "automatic-gradient": "srgb:0.67,0.36,0.06,1.0" },
+  "groups": [{
+    "layers": [{
+      "image-name": "rockstargames.svg",
+      "name": "Rockstar Games",
+      "position": { "scale": 25, "translation-in-points": [0, 0] }
+    }],
+    "specular": false
+  }],
+  "supported-platforms": { "squares": "shared" }
+}
