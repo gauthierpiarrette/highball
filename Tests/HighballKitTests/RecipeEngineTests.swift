@@ -135,9 +135,10 @@ final class RecipeEngineTests: XCTestCase {
         var known = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "json" }.map { try EngineManifest.load(from: $0) }
         known.append(try EngineManifest.load(from: root.appending(path: "spike/engine-manifest.json")))
+        let macOS = EngineManifest.currentMacOS
         for current in known {
             for wanted in known where wanted.id != current.id {
-                guard let offered = try recipe(engine: wanted.id).engineToOffer(current: current, known: known),
+                guard let offered = try recipe(engine: wanted.id).engineToOffer(current: current, known: known, macOS: macOS),
                       EngineManifest.line(of: offered.id) == EngineManifest.line(of: current.id),
                       Set(offered.components.keys).isSubset(of: current.components.keys) else { continue }
                 XCTAssertGreaterThan(EngineManifest.revision(of: offered.id) ?? 0, EngineManifest.revision(of: current.id) ?? 0,
