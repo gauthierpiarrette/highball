@@ -946,21 +946,23 @@ struct LogSheet: View {
                 Button(ctaTitle) { dismiss(); done.cta?() }
                     .buttonStyle(.borderedProminent)
             }
-            DisclosureGroup(L("Details")) {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 1) {
-                            ForEach(Array(state.logLines.enumerated()), id: \.offset) { i, line in
-                                Text(line).font(.system(size: 11, design: .monospaced))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .id(i)
-                            }
+            // The output shows at once, at a fixed height. This sheet is what the strip's Details
+            // opens, and a second Details inside it, which grew the sheet when opened, left the
+            // sheet blank on macOS 27 (highball#842).
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 1) {
+                        ForEach(Array(state.logLines.enumerated()), id: \.offset) { i, line in
+                            Text(line).font(.system(size: 11, design: .monospaced))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .id(i)
                         }
                     }
-                    .onChange(of: state.logLines.count) { _, n in proxy.scrollTo(max(0, n - 1)) }
-                    .frame(height: 240)
-                    .background(.quaternary.opacity(0.4))
                 }
+                .onAppear { proxy.scrollTo(max(0, state.logLines.count - 1)) }
+                .onChange(of: state.logLines.count) { _, n in proxy.scrollTo(max(0, n - 1)) }
+                .frame(height: 240)
+                .background(.quaternary.opacity(0.4))
             }
             .frame(width: 620)
         }
