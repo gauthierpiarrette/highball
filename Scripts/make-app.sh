@@ -17,11 +17,25 @@ python3 Scripts/audit-localization.py
 # that reads it runs on the builder's Mac and crashes at launch everywhere else (PR #230,
 # 2026-10-01). App resources go through Bundle.main, from the files this script copies.
 if grep -rq "Bundle\.module" Sources/HighballApp; then echo "error: Sources/HighballApp reads Bundle.module; use Bundle.main and copy the file here" >&2; exit 1; fi
-swift build -c "$CONFIG" --product HighballApp
+# The SDK goes into the link by hand. SwiftPM 6.4's Swift Build links without an SDK version, so the
+# binary recorded its deployment target (14.0) as its SDK, and macOS 26 and later drew the whole app
+# in their compatibility look: a separate solid toolbar instead of the one that sits on the library
+# (highball#834). Every build made on this Mac since 0.10.27 was like that; 0.10.23, built on the M4,
+# recorded 26.5. Measured 2026-12-04 with Xcode 27.2: a bare SwiftPM package records sdk 14.0, swiftc
+# alone records 27.2, and these flags give SwiftPM's build 27.2.
+SDK_VERSION=$(xcrun --show-sdk-version)
+swift build -c "$CONFIG" --product HighballApp \
+  -Xlinker -platform_version -Xlinker macos -Xlinker 14.0 -Xlinker "$SDK_VERSION"
 APP=dist/Highball.app
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 BIN_DIR=$(swift build -c "$CONFIG" --show-bin-path)
 cp "$BIN_DIR/HighballApp" "$APP/Contents/MacOS/Highball"
+# A release that records an SDK older than 26 looks like a different app on macOS 26 and later.
+LINKED_SDK=$(otool -l "$APP/Contents/MacOS/Highball" | awk '/LC_BUILD_VERSION/{f=1} f && $1=="sdk"{print $2; exit}')
+echo "linked SDK: ${LINKED_SDK:-none} (Xcode SDK $SDK_VERSION)"
+if [ "$CONFIG" = release ] && [ "${LINKED_SDK%%.*}" -lt 26 ] 2>/dev/null; then
+  echo "error: the app records SDK $LINKED_SDK; macOS 26 and later would draw it in their compatibility look" >&2; exit 1
+fi
 
 # Sparkle framework (SwiftPM artifact) — embedded, rpath is baked into the binary.
 SPARKLE_FW=$(ls -d .build/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-*/Sparkle.framework | head -1)
