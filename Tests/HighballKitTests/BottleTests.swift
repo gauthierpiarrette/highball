@@ -19,6 +19,33 @@ final class BottleTests: XCTestCase {
         XCTAssertEqual(back.renderer, .dxmt)
     }
 
+    func testSavePreservesUnknownTopLevelSettings() throws {
+        for filename in ["bottle.json", "gin.json"] {
+            let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let source = dir.appending(path: filename)
+            var original: [String: Any] = ["name": "Play", "engineID": "test", "formatVersion": 3,
+                                           "retinaMode": true, "dllOverridesSynced": "old"]
+            try JSONSerialization.data(withJSONObject: original).write(to: source)
+            var bottle = try Bottle.load(dir)
+            // An integration can write its metadata while Highball has the bottle open.
+            original["integration"] = ["values": [true, 2, "game", NSNull()]]
+            try JSONSerialization.data(withJSONObject: original).write(to: source)
+            bottle.settings.metalHUD = true
+            bottle.settings.dllOverridesSynced = nil
+            try bottle.save()
+
+            let data = try Data(contentsOf: bottle.settingsURL)
+            let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(saved["integration"] as? NSDictionary, original["integration"] as? NSDictionary)
+            XCTAssertEqual(saved["metalHUD"] as? Bool, true)
+            XCTAssertEqual(saved["dpiScale"] as? Int, 192)
+            XCTAssertNil(saved["dllOverridesSynced"])
+            XCTAssertNil(saved["retinaMode"])
+        }
+    }
+
     func testRecipeDecodes() throws {
         let json = """
         {"id":"t","kind":"launcher","title":"T","steps":[
