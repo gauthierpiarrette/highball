@@ -40,6 +40,12 @@ Or with Homebrew:
 brew install --cask highball
 ```
 
+Epic games check for updates through Legendary before Play. When an update is available,
+choose **Update and Play**, **Play without updating**, or **Cancel**. Updates show progress
+and can be stopped; an interrupted update must finish before the game can start. You can
+also skip an in-progress check. Checks time out after 10 seconds, and offline launches skip
+the check and cloud saves and use Legendary's offline mode where the game permits it.
+
 Not sure it'll run your game? **[Check the compatibility database →](https://gethighball.com/database/)**
 
 > **Beta, working end to end:** one-button setup → Steam login → game, with the graphics
