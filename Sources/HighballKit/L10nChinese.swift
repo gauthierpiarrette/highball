@@ -3,12 +3,17 @@
 // English keys are stable templates. Keep placeholders and newlines unchanged.
 extension L10n {
     static let zhHans: [String: String] = [
-        "Use the highball command in Terminal or a frontend like ES-DE. macOS may ask for administrator approval.": "在终端或 ES-DE 等前端中使用 highball 命令。macOS 可能会要求管理员授权。",
+        "Use the highball command in Terminal or a frontend like ES-DE.": "在终端或 ES-DE 等前端中使用 highball 命令。",
         "Install Command-Line Tool": "安装命令行工具",
-        "Installed at /usr/local/bin/highball. Run highball --help in Terminal.": "已安装到 /usr/local/bin/highball。请在终端运行 highball --help。",
+        "Add to Terminal PATH…": "添加到终端 PATH…",
+        "Installed at %@.": "已安装到 %@。",
+        "Add Highball to Terminal PATH?": "将 Highball 添加到终端 PATH？",
+        "Add to PATH": "添加到 PATH",
+        "Open a new Terminal window and run highball --help.": "打开新的终端窗口并运行 highball --help。",
+        "Highball will add ~/.local/bin to ~/.zprofile for new zsh login shells.": "Highball 会将 ~/.local/bin 添加到 ~/.zprofile，使其在新的 zsh 登录 shell 中生效。",
         "Copy Highball to Applications and open that copy before installing the command-line tool.": "请将 Highball 复制到“应用程序”文件夹并打开该副本，然后再安装命令行工具。",
-        "A file already exists at /usr/local/bin/highball. Move it before installing this copy.": "/usr/local/bin/highball 已有文件。请先移走该文件，再安装此副本。",
-        "The command-line tool could not be installed. %@": "无法安装命令行工具。%@",
+        "A file already exists at %@. Move it before installing this copy.": "%@ 已有文件。请先移走该文件，再安装此副本。",
+        "Highball can add to PATH when ~/.zprofile is a regular file.": "只有 ~/.zprofile 是普通文件时，Highball 才能修改 PATH。",
         "Share game activity with Discord": "向 Discord 分享游戏动态",
         "Let Discord show what you play and the game's Rich Presence while both apps are open. Off by default.": "当两个应用同时打开时，允许 Discord 显示你正在游玩的游戏及其 Rich Presence 状态。默认关闭。",
         "Frame generation (Lossless Scaling, beta)": "帧生成（Lossless Scaling，测试版）",
