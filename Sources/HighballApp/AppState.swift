@@ -1822,15 +1822,28 @@ final class AppState {
     func openOrInstallLauncher(_ id: String, short: String) {
         guard let bottle = defaultBottle else { makeDefaultEnvironment(); return }
         let fresh = bottles.first { $0.name == bottle.name } ?? bottle
-        if fresh.settings.recipes.contains(id),
-           let pin = fresh.settings.pins.first(where: { $0.name.lowercased().hasPrefix(short.lowercased().prefix(5)) }) {
+        if let pin = installedLauncherPin(id, short: short, in: fresh) {
             launch(pin: pin, in: fresh)
         } else {
             applyRecipe(id, to: fresh)
         }
     }
 
-    func launcherInstalled(_ id: String) -> Bool { defaultBottle?.settings.recipes.contains(id) ?? false }
+    func launcherInstalled(_ id: String) -> Bool {
+        guard let bottle = defaultBottle, let short = BottleView.launcherMeta.first(where: { $0.id == id })?.short else { return false }
+        return installedLauncherPin(id, short: short, in: bottle) != nil
+    }
+
+    /// A launcher counts as installed when its recipe is recorded and its program is there. The
+    /// record alone said Open over an EA app whose install had been stopped or rolled back, and
+    /// the tile then only ever started a missing program and never offered the installer again
+    /// (highball#861). A recorded launcher whose program is gone installs again from its tile.
+    func installedLauncherPin(_ id: String, short: String, in bottle: Bottle) -> Pin? {
+        guard bottle.settings.recipes.contains(id),
+              let pin = bottle.settings.pins.first(where: { $0.name.lowercased().hasPrefix(short.lowercased().prefix(5)) }),
+              FileManager.default.fileExists(atPath: pin.executableURL(driveC: bottle.driveC).path) else { return nil }
+        return pin
+    }
 
     func installSteam() {
         guard let bottle = defaultBottle else { makeDefaultEnvironment(); return }

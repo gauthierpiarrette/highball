@@ -187,6 +187,21 @@ public struct Recipe: Codable, Sendable, Identifiable {
         }
     }
 
+    /// The programs of a launcher recipe's pins that aren't in the environment, by file name. An installer's
+    /// exit status alone doesn't say the launcher got installed: Wine reports 0 for an installer
+    /// whose environment was stopped from Highball, so the recipe was recorded, and the launcher's
+    /// tile said Open over a client that wasn't there and never offered the installer again
+    /// (highball#861, the EA app). Links a Windows installer made are followed (the EA app's
+    /// EA Desktop\EA Desktop, see `Pin.executableURL`). Game and tweak recipes pin programs their
+    /// installer doesn't make, so only launchers with an installer step are checked.
+    public func missingLauncherPrograms(driveC: URL) -> [String] {
+        guard kind == .launcher, steps.contains(where: { if case .installer = $0 { return true } else { return false } }) else { return [] }
+        return steps.compactMap { step in
+            guard case let .pin(p) = step else { return nil }
+            return FileManager.default.fileExists(atPath: p.executableURL(driveC: driveC).path) ? nil : (p.path as NSString).lastPathComponent
+        }
+    }
+
     /// Where a `file` or `copy` step's file goes. Steps name it under drive C, and a step for a
     /// Steam game names the game's folder in the environment's own library
     /// ("Program Files (x86)/Steam/steamapps/common/Portal 2/portal2/cfg/autoexec.cfg"). Steam
@@ -757,6 +772,9 @@ public struct RecipeRunner: Sendable {
             case let .frameCap(n):
                 if bottle.settings.fpsCap == 0 { bottle.settings.fpsCap = n }
             }
+        }
+        if let missing = recipe.missingLauncherPrograms(driveC: bottle.driveC).first {
+            throw HighballError.failed("\(recipe.title) wasn't installed. Its installer ended without putting \(missing) in the environment. Its log is in Highball's logs folder.")
         }
         if !bottle.settings.recipes.contains(recipe.id) { bottle.settings.recipes.append(recipe.id) }
         try bottle.save()
