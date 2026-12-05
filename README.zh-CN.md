@@ -66,8 +66,7 @@ Highball 会将应用的可执行文件链接到 `/usr/local/bin/highball`，mac
 在终端中可运行 `highball --help` 或 `highball library --installed`。
 在 ES-DE 等前端中可使用 `/usr/local/bin/highball play <library-id> --wait`。
 
-也可以直接运行 `/Applications/Highball.app/Contents/MacOS/Highball play <library-id> --wait`，
-或从源码构建独立的命令行工具。
+也可以从源码构建独立的命令行工具。
 
 ```sh
 git clone https://github.com/gauthierpiarrette/highball && cd highball        # 应用和命令行工具

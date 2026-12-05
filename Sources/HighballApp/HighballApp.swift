@@ -7,14 +7,9 @@ import SwiftUI
 @main
 enum HighballEntryPoint {
     @MainActor static func main() {
-        let arguments = CommandLine.arguments
-        let invokedAsCLI = arguments.first?.split(separator: "/").last == "highball"
-        // A direct invocation can start with a command or CLI option, including help.
-        // macOS launches may include single-dash arguments such as -psn_* or -AppleLanguages.
-        let hasCLIArguments = arguments.dropFirst().first.map {
-            !$0.hasPrefix("-") || $0.hasPrefix("--") || $0 == "-h"
-        } ?? false
-        if invokedAsCLI || hasCLIArguments {
+        // The bundle executable is Highball. The CLI symlink is lowercase, including on APFS
+        // volumes that treat these names as equal. Check argv[0] before resolving the symlink.
+        if CommandLine.arguments.first?.split(separator: "/").last == "highball" {
             Task {
                 await HighballCommand.main()
                 exit(EXIT_SUCCESS)

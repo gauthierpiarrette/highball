@@ -106,8 +106,7 @@ Command-Line Tool**. Highball links its executable to `/usr/local/bin/highball`;
 for administrator approval. Try `highball --help` or `highball library --installed` in Terminal.
 In a frontend like ES-DE, use `/usr/local/bin/highball play <library-id> --wait`.
 
-You can also run `/Applications/Highball.app/Contents/MacOS/Highball play <library-id> --wait`
-directly. The standalone CLI is available as a source build.
+You can also build the standalone CLI from source.
 
 ```sh
 git clone https://github.com/gauthierpiarrette/highball && cd highball        # the app + CLI
