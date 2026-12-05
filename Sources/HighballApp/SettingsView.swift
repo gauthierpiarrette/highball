@@ -387,6 +387,8 @@ struct TroubleshootingPane: View {
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button(L("Stop all processes")) { state.killBottle(b) }.disabled(state.busy)
             }
+            Divider()
+            CommandLineToolSettings()
             Spacer()
         }
         .padding(20)
