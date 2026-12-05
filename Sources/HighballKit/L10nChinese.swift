@@ -3,6 +3,12 @@
 // English keys are stable templates. Keep placeholders and newlines unchanged.
 extension L10n {
     static let zhHans: [String: String] = [
+        "Use the highball command in Terminal or a frontend like ES-DE. macOS may ask for administrator approval.": "在终端或 ES-DE 等前端中使用 highball 命令。macOS 可能会要求管理员授权。",
+        "Install Command-Line Tool": "安装命令行工具",
+        "Installed at /usr/local/bin/highball. Run highball --help in Terminal.": "已安装到 /usr/local/bin/highball。请在终端运行 highball --help。",
+        "Copy Highball to Applications and open that copy before installing the command-line tool.": "请将 Highball 复制到“应用程序”文件夹并打开该副本，然后再安装命令行工具。",
+        "A file already exists at /usr/local/bin/highball. Move it before installing this copy.": "/usr/local/bin/highball 已有文件。请先移走该文件，再安装此副本。",
+        "The command-line tool could not be installed. %@": "无法安装命令行工具。%@",
         "Share game activity with Discord": "向 Discord 分享游戏动态",
         "Let Discord show what you play and the game's Rich Presence while both apps are open. Off by default.": "当两个应用同时打开时，允许 Discord 显示你正在游玩的游戏及其 Rich Presence 状态。默认关闭。",
         "Frame generation (Lossless Scaling, beta)": "帧生成（Lossless Scaling，测试版）",

@@ -55,11 +55,18 @@ Steam 和 Epic（通过 Legendary）在默认引擎上就能用。Rockstar、EA 
 
 第一次运行需要一些时间。引擎下载有几百 MB，Steam 第一次启动还要解压自己约 235 MB 的客户端。在 Rosetta 下这可能需要 15 到 25 分钟，窗口底部的状态栏会显示当前步骤、已用时间和通常需要的时间范围。请耐心等它完成。如果卡住了，重新打开应用就会接着进行。
 
-所有文件都放在 `~/Library/Application Support/Highball/`，不会改动 `/usr` 或 `/Library`。删除这个文件夹就是完整卸载。
+Highball 将数据保存在 `~/Library/Application Support/Highball/`。卸载时，请删除该文件夹和 Highball.app。如果曾通过设置安装命令行工具，也请移除 `/usr/local/bin/highball`。
 
 在 Windows 程序里可以用 ⌘C / ⌘V / ⌘A。Command 键映射为 Ctrl，Option 映射为 Alt，这样依赖 Alt 的游戏按键依然有效。你可以按环境关闭这个映射（Settings，然后 Environments），恢复 Wine 的默认行为，也就是 Command 当作 Alt。
 
 <details><summary>更喜欢终端？命令行工具能做应用能做的一切。</summary>
+
+将 Highball.app 复制到“应用程序”文件夹后，打开**设置 → 故障排除 → 安装命令行工具**。
+Highball 会将应用的可执行文件链接到 `/usr/local/bin/highball`，macOS 可能会要求管理员授权。
+在终端中可运行 `highball --help` 或 `highball library --installed`。
+在 ES-DE 等前端中可使用 `/usr/local/bin/highball play <library-id> --wait`。
+
+也可以从源码构建独立的命令行工具：
 
 ```sh
 git clone https://github.com/gauthierpiarrette/highball && cd highball        # 应用和命令行工具

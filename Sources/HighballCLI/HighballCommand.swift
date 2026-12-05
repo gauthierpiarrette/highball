@@ -2,9 +2,10 @@ import ArgumentParser
 import Foundation
 import HighballKit
 
-@main
-struct Highball: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(
+package struct HighballCommand: AsyncParsableCommand {
+    package init() {}
+
+    package static let configuration = CommandConfiguration(
         commandName: "highball",
         abstract: "Highball — run Windows games on Apple Silicon. Free, open, engine-agnostic.",
         subcommands: [Config.self, Engine.self, Bottle.self, Run.self, LibraryCommand.self, Play.self, QuitCommand.self, PinCommand.self, Recipe.self, Tricks.self, Env.self, Epic.self, GOG.self, Report.self, BugReportCommand.self, Verify.self],
