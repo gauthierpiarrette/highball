@@ -91,9 +91,8 @@ unpacks its own ~235 MB client. Under Rosetta that can take 15 to 25 minutes; th
 bottom of the window shows the step, the elapsed time and the range it usually takes. Let it
 finish. If it stalls, relaunch and it resumes.
 
-Highball keeps its data in `~/Library/Application Support/Highball/`. To uninstall,
-delete that folder and Highball.app, and remove `/usr/local/bin/highball` if you installed
-the command-line tool from Settings.
+To uninstall, remove Highball.app, `~/Library/Application Support/Highball/`, and
+the `/usr/local/bin/highball` symlink if you installed it from Settings.
 
 ⌘C / ⌘V / ⌘A work inside Windows apps — the Command keys are mapped to Ctrl, and Option to
 Alt so Alt-based game bindings keep working. Turn it off per environment (Settings, then
@@ -101,12 +100,8 @@ Environments) for Wine's default, where Command acts as Alt.
 
 <details><summary>Prefer the terminal? The CLI does everything the app does.</summary>
 
-After copying Highball.app to Applications, open **Settings → Troubleshooting → Install
-Command-Line Tool**. Highball links its executable to `/usr/local/bin/highball`; macOS may ask
-for administrator approval. Try `highball --help` or `highball library --installed` in Terminal.
-In a frontend like ES-DE, use `/usr/local/bin/highball play <library-id> --wait`.
-
-You can also build the standalone CLI from source.
+In Highball.app, choose **Settings → Troubleshooting → Install Command-Line Tool**, then run
+`highball --help` in Terminal. You can also build the standalone CLI from source.
 
 ```sh
 git clone https://github.com/gauthierpiarrette/highball && cd highball        # the app + CLI
