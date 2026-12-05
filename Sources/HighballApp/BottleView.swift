@@ -122,7 +122,8 @@ struct BottleView: View {
                 // this environment already has it.
                 ForEach(Self.launcherMeta.filter { $0.id != "gog-galaxy" || bottle.settings.recipes.contains($0.id) }, id: \.id) { meta in
                     if let recipe = AppState.recipe(meta.id) {
-                        let installed = bottle.settings.recipes.contains(meta.id)
+                        // Installed means the launcher's program is there, not only its recipe recorded (highball#861).
+                        let installed = state.installedLauncherPin(meta.id, short: meta.short, in: bottle) != nil
                         let pin = bottle.settings.pins.first { $0.name.lowercased().hasPrefix(meta.short.lowercased().prefix(5)) }
                         LauncherTile(title: meta.short, symbol: meta.symbol, installed: installed, busy: state.busy,
                                      blockedReason: recipe.blocked?.reason, flakyReason: recipe.flaky?.reason) {
