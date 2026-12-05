@@ -27,7 +27,10 @@ struct CommandLineToolSettings: View {
             if let message {
                 Text(message).font(.callout).textSelection(.enabled)
             }
+            Spacer()
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(20)
     }
 }
 

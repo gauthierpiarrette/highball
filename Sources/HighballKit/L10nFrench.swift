@@ -1,6 +1,7 @@
 // French dictionary preserved from official upstream.
 extension L10n {
     static let fr: [String: String] = [
+        "Command Line": "Ligne de commande",
         "Use the highball command in Terminal or a frontend like ES-DE. macOS may ask for administrator approval.": "Utilisez la commande highball dans Terminal ou une interface comme ES-DE. macOS peut demander une autorisation d’administration.",
         "Install Command-Line Tool": "Installer l’outil en ligne de commande",
         "Installed at /usr/local/bin/highball. Run highball --help in Terminal.": "Installé dans /usr/local/bin/highball. Exécutez highball --help dans Terminal.",

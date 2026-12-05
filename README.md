@@ -101,12 +101,13 @@ Environments) for Wine's default, where Command acts as Alt.
 
 <details><summary>Prefer the terminal? The CLI does everything the app does.</summary>
 
-After copying Highball.app to Applications, open **Settings → Troubleshooting → Install
+After copying Highball.app to Applications, open **Settings → Command Line → Install
 Command-Line Tool**. Highball links its executable to `/usr/local/bin/highball`; macOS may ask
 for administrator approval. Try `highball --help` or `highball library --installed` in Terminal.
 In a frontend like ES-DE, use `/usr/local/bin/highball play <library-id> --wait`.
 
-To build the standalone CLI from source:
+You can also run `/Applications/Highball.app/Contents/MacOS/Highball play <library-id> --wait`
+directly. The standalone CLI is available as a source build.
 
 ```sh
 git clone https://github.com/gauthierpiarrette/highball && cd highball        # the app + CLI
