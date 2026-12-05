@@ -15,8 +15,6 @@ struct SettingsView: View {
                     .tag(SettingsTab.environments)
                 EnginePane().tabItem { Label(L("Engine"), systemImage: "gearshape.2") }
                     .tag(SettingsTab.engine)
-                CommandLineToolSettings().tabItem { Label(L("Command Line"), systemImage: "terminal") }
-                    .tag(SettingsTab.commandLine)
                 TroubleshootingPane().tabItem { Label(L("Troubleshooting"), systemImage: "wrench.and.screwdriver") }
                     .tag(SettingsTab.troubleshooting)
             }
@@ -389,6 +387,8 @@ struct TroubleshootingPane: View {
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button(L("Stop all processes")) { state.killBottle(b) }.disabled(state.busy)
             }
+            Divider()
+            CommandLineToolSettings()
             Spacer()
         }
         .padding(20)

@@ -3,7 +3,6 @@
 // English keys are stable templates. Keep placeholders and newlines unchanged.
 extension L10n {
     static let zhHans: [String: String] = [
-        "Command Line": "命令行",
         "Use the highball command in Terminal or a frontend like ES-DE. macOS may ask for administrator approval.": "在终端或 ES-DE 等前端中使用 highball 命令。macOS 可能会要求管理员授权。",
         "Install Command-Line Tool": "安装命令行工具",
         "Installed at /usr/local/bin/highball. Run highball --help in Terminal.": "已安装到 /usr/local/bin/highball。请在终端运行 highball --help。",

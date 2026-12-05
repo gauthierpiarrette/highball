@@ -61,7 +61,7 @@ Highball 将数据保存在 `~/Library/Application Support/Highball/`。卸载�
 
 <details><summary>更喜欢终端？命令行工具能做应用能做的一切。</summary>
 
-将 Highball.app 复制到“应用程序”文件夹后，打开**设置 → 命令行 → 安装命令行工具**。
+将 Highball.app 复制到“应用程序”文件夹后，打开**设置 → 故障排除 → 安装命令行工具**。
 Highball 会将应用的可执行文件链接到 `/usr/local/bin/highball`，macOS 可能会要求管理员授权。
 在终端中可运行 `highball --help` 或 `highball library --installed`。
 在 ES-DE 等前端中可使用 `/usr/local/bin/highball play <library-id> --wait`。

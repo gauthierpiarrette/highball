@@ -5,7 +5,7 @@ import Observation
 import os
 
 /// The three Settings tabs, so a deep link can select one.
-enum SettingsTab: Hashable { case environments, engine, commandLine, troubleshooting }
+enum SettingsTab: Hashable { case environments, engine, troubleshooting }
 
 /// A cloud-save conflict: this Mac's saves and the cloud's both changed since the last sync, so
 /// nothing moved and the player picks which copy wins (GOGSaves, EpicSaves).
