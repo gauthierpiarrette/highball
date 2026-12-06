@@ -117,26 +117,25 @@ struct LibrarySortChoice: Hashable {
 }
 
 /// The sizes on disk the list shows, from what Highball already holds in memory and never from disk: Steam's
-/// own manifest size (LibraryItem.sizeOnDisk, Windows Steam), else Steam for Mac's record, else legendary's
-/// install record for Epic. A game none of them knows has no size ("—"). AppState.installedSizes walks the disk.
+/// own manifest size for the Windows build (LibraryItem.sizeOnDisk), else Steam for Mac's record for the Mac
+/// build, each only for the build the row's Installed cell names. Epic has no size here: legendary's record
+/// holds a patch's payload after an update, not the full size. A game with none has no size ("—").
+/// AppState.installedSizes walks the disk.
 @MainActor
 struct LibrarySizes {
     /// Steam for Mac's sizes by app id, built once per body, not searched per row.
     private let macSteam: [Int: Int64]
-    private let epic: [String: EpicStore.InstalledGame]
 
     init(state: AppState) {
         macSteam = Dictionary(state.macSteamGames.filter { $0.sizeOnDisk > 0 }.map { ($0.appid, $0.sizeOnDisk) },
                               uniquingKeysWith: { first, _ in first })
-        epic = state.epicInstallRecords
     }
 
     /// The size the list shows for a game, or nil when none is known. The cell and the sort key both read it.
     func size(for item: LibraryItem) -> Int64? {
-        if item.sizeOnDisk > 0 { return item.sizeOnDisk }
-        if let appid = item.steamAppID, let mac = macSteam[appid] { return mac }
-        if let app = item.epicAppName, let installed = epic[app]?.install_size, installed > 0 { return installed }
-        return nil
+        if item.installed { return item.sizeOnDisk > 0 ? item.sizeOnDisk : nil }
+        guard item.installedOnMac, let appid = item.steamAppID else { return nil }
+        return macSteam[appid]
     }
 }
 

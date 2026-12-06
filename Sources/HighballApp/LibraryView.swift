@@ -82,7 +82,7 @@ struct LibraryView: View {
         // The list's sorted order: the cached one while its input is unchanged, so a layout switch or a
         // re-render costs no sort. Only the list needs it.
         let listSortInForce = LibraryColumn.effectiveSort(listSort, ascending: listAscending, hidden: LibraryColumn.hidden(in: listHidden))
-        // Read here, so the list redraws when Steam for Mac's games or the Epic records change (LibrarySizes).
+        // Read here, so the list redraws when Steam for Mac's games change (LibrarySizes).
         let listSizes = LibrarySizes(state: state)
         let listInput = layout == .list ? LibrarySortInput.make(filtered, column: listSortInForce.column, ascending: listSortInForce.ascending, sizes: listSizes, state: state) : nil
         let listItems = listInput.map(cachedListItems) ?? []
