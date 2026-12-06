@@ -26,6 +26,15 @@ struct LibraryView: View {
     /// (AppState.steamOwners).
     @AppStorage("library.steamAccount") private var steamAccount = ""
     @AppStorage("library.macOnly") private var macOnly = false
+    /// The cover grid or the list of the same games (LibraryListView). The grid stays the default.
+    @AppStorage("library.layout") private var layout: LibraryLayout = .grid
+    /// The list's sort and columns. They live here, not in the list, so the sorted order can be kept
+    /// across layout switches (listCache) and redrawn without sorting again.
+    @AppStorage("library.listSortColumn") private var listSort: LibraryColumn = .title
+    @AppStorage("library.listSortAscending") private var listAscending = true
+    @AppStorage("library.listHiddenColumns") private var listHidden = LibraryColumn.hiddenDefaultText
+    @AppStorage("library.listColumnOrder") private var listOrder = ""
+    @State private var listCache: LibraryListCache?
     /// Shows the games the player hid, and only them, so one can be brought back (highball#445).
     /// Not kept across starts: a library that opened on its hidden games alone would look emptied.
     @State private var showingHidden = false
@@ -70,6 +79,59 @@ struct LibraryView: View {
     }
 
     var body: some View {
+        // The list's sorted order: the cached one while its input is unchanged, so a layout switch or a
+        // re-render costs no sort. Only the list needs it.
+        let listSortInForce = LibraryColumn.effectiveSort(listSort, ascending: listAscending, hidden: LibraryColumn.hidden(in: listHidden))
+        // Read here, so the list redraws when Steam for Mac's games or the Epic records change (LibrarySizes).
+        let listSizes = LibrarySizes(state: state)
+        let listInput = layout == .list ? LibrarySortInput.make(filtered, column: listSortInForce.column, ascending: listSortInForce.ascending, sizes: listSizes, state: state) : nil
+        let listItems = listInput.map(cachedListItems) ?? []
+        return Group {
+            if layout == .list && !filtered.isEmpty {
+                listPage(listItems, sizes: listSizes)
+            } else {
+                gridPage
+            }
+        }
+        .background(BottleBackdrop())
+        .searchable(text: $search, prompt: L("Search your games"))
+        .navigationDestination(for: LibraryItem.self) { GameDetailView(passedItem: $0) }
+        #if DEBUG
+        .navigationDestination(item: $debugGame) { GameDetailView(passedItem: $0) }
+        .task {
+            guard let wanted = ProcessInfo.processInfo.environment["HB_DEBUG_GAME"] else { return }
+            for _ in 0..<30 {
+                try? await Task.sleep(for: .seconds(1))
+                if let item = state.libraryItems.first(where: { $0.title.localizedCaseInsensitiveContains(wanted) }) { debugGame = item; return }
+            }
+        }
+        #endif
+        // One presenter for the rename prompt: one alert per tile or row would be 1,200 presenters.
+        .alert(L("Rename"), isPresented: Binding(get: { state.renaming != nil },
+                                                  set: { if !$0 { state.renaming = nil } })) {
+            TextField(L("Name"), text: Binding(get: { state.renameText }, set: { state.renameText = $0 }))
+            Button(L("Rename")) {
+                if let item = state.renaming { state.rename(item, to: state.renameText) }
+            }
+            Button(L("Cancel"), role: .cancel) { state.renaming = nil }
+        } message: {
+            if let item = state.renaming {
+                Text(String(format: L("The store keeps calling it %@. Leave the field empty to go back to that name."), item.title))
+            }
+        }
+        // A stored sort on a column that is hidden goes back to Title, ascending, now, so showing that column
+        // later cannot revive it. The same happens on every hide (LibraryListView.hide).
+        .onChange(of: listHidden, initial: true) { _, hidden in
+            if LibraryColumn.hidden(in: hidden).contains(listSort) { listSort = .title; listAscending = true }
+        }
+        .onChange(of: listInput, initial: true) { _, value in
+            // A hit on the cached input writes nothing, so a switch back to the list costs no extra pass.
+            if let value, listCache?.input != value { listCache = LibraryListCache(input: value, items: listItems) }
+        }
+    }
+
+    /// The cover grid, with the Home row above it.
+    private var gridPage: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
                 filterBar
@@ -100,6 +162,8 @@ struct LibraryView: View {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         HB.eyebrow(L("Library"))
                         Text("\(filtered.count)").font(.caption.monospaced()).foregroundStyle(.tertiary)
+                        Spacer()
+                        layoutPicker
                     }
                     if filtered.isEmpty {
                         emptyState
@@ -116,19 +180,46 @@ struct LibraryView: View {
             .padding(.horizontal, 28).padding(.top, 18).padding(.bottom, 40)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(BottleBackdrop())
-        .searchable(text: $search, prompt: L("Search your games"))
-        .navigationDestination(for: LibraryItem.self) { GameDetailView(passedItem: $0) }
-        #if DEBUG
-        .navigationDestination(item: $debugGame) { GameDetailView(passedItem: $0) }
-        .task {
-            guard let wanted = ProcessInfo.processInfo.environment["HB_DEBUG_GAME"] else { return }
-            for _ in 0..<30 {
-                try? await Task.sleep(for: .seconds(1))
-                if let item = state.libraryItems.first(where: { $0.title.localizedCaseInsensitiveContains(wanted) }) { debugGame = item; return }
+    }
+
+    /// The list is its own bounded scroll view, under the filter bar and the count. The Home row is the
+    /// grid's section, so the list does not show it.
+    private func listPage(_ items: [LibraryItem], sizes: LibrarySizes) -> some View {
+        VStack(alignment: .leading, spacing: 26) {
+            filterBar
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    HB.eyebrow(L("Library"))
+                    Text("\(items.count)").font(.caption.monospaced()).foregroundStyle(.tertiary)
+                    Spacer()
+                    LibraryListControls(sortColumn: $listSort, sortAscending: $listAscending,
+                                        columnOrder: $listOrder, hiddenColumns: $listHidden)
+                    layoutPicker
+                }
+                LibraryListView(items: items, sizes: sizes, sortColumn: $listSort, sortAscending: $listAscending,
+                                columnOrder: $listOrder, hiddenColumns: $listHidden)
+                    .frame(maxHeight: .infinity)
             }
+            .frame(maxHeight: .infinity)
         }
-        #endif
+        .padding(.horizontal, 28).padding(.top, 18).padding(.bottom, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    /// The list's order for an input: the cached one while the input is unchanged, else sorted now.
+    private func cachedListItems(_ input: LibrarySortInput) -> [LibraryItem] {
+        if let listCache, listCache.input == input { return listCache.items }
+        return LibrarySortInput.items(input)
+    }
+
+    /// Grid or list over the same games. It sits on the heading row, not the filter bar, so the chips keep
+    /// their width at the window's minimum.
+    private var layoutPicker: some View {
+        Picker(L("Layout"), selection: $layout) {
+            Image(systemName: "square.grid.2x2").accessibilityLabel(L("Cover grid")).tag(LibraryLayout.grid)
+            Image(systemName: "list.bullet").accessibilityLabel(L("List")).tag(LibraryLayout.list)
+        }
+        .pickerStyle(.segmented).labelsHidden().fixedSize()
     }
 
     private func entry(for item: LibraryItem) -> GameDBEntry? {
@@ -484,16 +575,25 @@ struct LibraryTile: View {
             hovering = false
         }
         .help(Self.tooltip(entry?.notes) ?? item.title)
-        // The rename field, on the tile being renamed only. A blank name is a reset.
-        .alert(L("Rename"), isPresented: Binding(get: { state.renaming?.id == item.id },
-                                                  set: { if !$0 { state.renaming = nil } })) {
-            TextField(L("Name"), text: Binding(get: { state.renameText }, set: { state.renameText = $0 }))
-            Button(L("Rename")) { state.rename(item, to: state.renameText) }
-            Button(L("Cancel"), role: .cancel) { state.renaming = nil }
-        } message: {
-            Text(String(format: L("The store keeps calling it %@. Leave the field empty to go back to that name."), item.title))
-        }
         .contextMenu {
+            LibraryItemMenu(item: item, playable: playable)
+        }
+        .accessibilityLabel("\(item.title), \(item.source.rawValue)\(item.installedOnMac ? ", " + (item.source == .steam ? L("Installed in Steam for Mac") : L("Mac version installed")) : item.installed ? "" : ", " + L("Not installed"))")
+    }
+
+    private var verdict: (String, Color)? { verdictLabel(entry?.status) }
+    private var isRunning: Bool { item.steamAppID.map { state.session(forAppID: $0) != nil } ?? false }
+}
+
+/// The menu of a game in the library, shared by the grid's tile and the list's row.
+struct LibraryItemMenu: View {
+    @Environment(AppState.self) private var state
+    let item: LibraryItem
+    /// Whether Play is offered: the tile's rule, so the menu and the Play button agree.
+    let playable: Bool
+
+    var body: some View {
+        Group {
             if let appid = item.steamAppID, let running = state.session(forAppID: appid) {
                 Button(L("Stop")) { state.stopSession(running) }
             } else if playable { Button(L("Play")) { state.play(item) } }
@@ -556,11 +656,7 @@ struct LibraryTile: View {
                     .disabled(state.busy || state.isRunningNow(item))
             }
         }
-        .accessibilityLabel("\(item.title), \(item.source.rawValue)\(item.installedOnMac ? ", " + (item.source == .steam ? L("Installed in Steam for Mac") : L("Mac version installed")) : item.installed ? "" : ", " + L("Not installed"))")
     }
-
-    private var verdict: (String, Color)? { verdictLabel(entry?.status) }
-    private var isRunning: Bool { item.steamAppID.map { state.session(forAppID: $0) != nil } ?? false }
 }
 
 /// Shared verdict mapping (was embedded in GameCard).
@@ -609,7 +705,21 @@ struct SourceBadge: View {
 struct CoverArt: View {
     @Environment(AppState.self) private var state
     let item: LibraryItem
+    /// The list's small cover: a downscaled bitmap decoded off the main thread and cached
+    /// (CachedGalleryImageLoader.thumbnail), so a list of 1,200 games decodes no full-size art.
+    var thumbnail = false
     @State private var stage = 0
+    @State private var thumbnailImage: NSImage?
+    /// The cover version whose chosen cover failed to decode (thumbnail mode), so the chain is shown instead.
+    @State private var failedChosenVersion: Int?
+    /// The index into thumbnailCandidates that failed last (thumbnail mode); past the end, the placeholder.
+    @State private var thumbnailStage = 0
+
+    /// The artwork links in the order to try them, without repeats: tall, then wide unless it is the same link.
+    private var thumbnailCandidates: [URL] {
+        var seen = Set<URL>()
+        return [item.artworkTall, item.artworkWide].compactMap { $0 }.filter { seen.insert($0).inserted }
+    }
 
     private var url: URL? {
         switch stage {
@@ -627,7 +737,9 @@ struct CoverArt: View {
         Color.clear
             .overlay {
                 // A user-chosen cover always wins (coverVersion invalidates after changes).
-                if let custom = state.coverStore.coverURL(for: item.id),
+                if thumbnail {
+                    thumbnailView
+                } else if let custom = state.coverStore.coverURL(for: item.id),
                    let image = NSImage(contentsOf: custom) {
                     Image(nsImage: image).resizable().scaledToFill().id(state.coverVersion)
                 } else if let url {
@@ -651,6 +763,41 @@ struct CoverArt: View {
             // neighbouring tiles, so the tile to the left showed the next one's play button and
             // its clicks went nowhere (seen on an M4, 2026-10-01). Hits stop at the visible cover.
             .contentShape(Rectangle())
+    }
+
+    /// The list's cover: the grid's order (a chosen cover, else the chain), loaded as a thumbnail. Its task runs
+    /// only here, so a grid cover has none.
+    @ViewBuilder private var thumbnailView: some View {
+        // Read unconditionally: with no custom cover the version is otherwise never observed, and choosing the first one would not reload the row.
+        let version = state.coverVersion
+        // A chosen cover that fails to decode falls through to the chain, as the grid's NSImage(contentsOf:) does.
+        let chosen = state.coverStore.coverURL(for: item.id)
+        let useChosen = chosen != nil && failedChosenVersion != version
+        let requested = useChosen ? chosen : thumbnailCandidates.dropFirst(thumbnailStage).first
+        let loadVersion = useChosen ? version : 0
+        Group {
+            if let thumbnailImage {
+                Image(nsImage: thumbnailImage).resizable().scaledToFill()
+            } else if requested != nil {
+                Rectangle().fill(HB.card)
+            } else {
+                placeholder
+            }
+        }
+        .task(id: "\(thumbnailStage) \(thumbnailCandidates.map(\.absoluteString)) \(requested?.absoluteString ?? "") \(loadVersion)") {
+            thumbnailImage = nil
+            guard let requested else { return }
+            let image = await CachedGalleryImageLoader.shared.thumbnail(at: requested, version: loadVersion)
+            guard !Task.isCancelled else { return }
+            thumbnailImage = image
+            // A failed link moves on to the next one, as the grid's AsyncImage does; past the last, the placeholder stays.
+            // Until the cover changes again, a failed chosen cover is skipped.
+            if image == nil {
+                if useChosen { failedChosenVersion = version } else { thumbnailStage += 1 }
+            }
+        }
+        // New artwork links from a library refresh start the chain again from the first one.
+        .onChange(of: thumbnailCandidates) { _, _ in thumbnailStage = 0 }
     }
 
     private var placeholder: some View {
