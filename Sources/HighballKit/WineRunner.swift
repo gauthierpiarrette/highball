@@ -174,6 +174,7 @@ public struct WineRunner: Sendable {
         headerNote: String? = nil,
         onOutput: (@Sendable (String) -> Void)? = nil
     ) async throws -> LaunchResult {
+        await PrefixStops.waitUntilStopped(bottle.url)
         try paths.ensure()
         // A boot that died halfway would leave the bottle's real .NET shim set aside (see
         // setAsideForeignMscoree); put it back before anything runs in this prefix. The boot
@@ -336,6 +337,8 @@ public struct WineRunner: Sendable {
     /// a link the Mac does not see), while `executable` still names the log and the checks.
     @discardableResult
     public func start(_ executable: URL, arguments: [String] = [], renderer: Renderer? = nil, extraEnvironment: [String: String] = [:], workingDirectory: URL? = nil, headerNote: String? = nil, program: String? = nil, onOutput: (@Sendable (String) -> Void)? = nil) async throws -> LaunchResult {
+        // A stop still running in this prefix would end this launch with it (see PrefixStops).
+        await PrefixStops.waitUntilStopped(bottle.url)
         // First, while no server holds the hive: the syncs below start the environment's server.
         let linkedSteamView = (try? SteamRegistryView.repair(prefix: bottle.url)) == true
         let prefixVersion = Self.prefixWindowsVersion(prefix: bottle.url)
@@ -586,6 +589,8 @@ public struct WineRunner: Sendable {
     }
 
     public func kill() throws -> [pid_t] {
+        PrefixStops.begin(bottle.url)
+        defer { PrefixStops.end(bottle.url) }
         let env = try bottle.environment(engine: engine, renderer: .wined3d)
         // `-k` fails when no server holds the lock, which is exactly the crashed-server case
         // the reaper below exists for, so its failure must not end the stop early.
