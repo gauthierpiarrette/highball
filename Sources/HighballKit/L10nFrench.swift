@@ -1,6 +1,17 @@
 // French dictionary preserved from official upstream.
 extension L10n {
     static let fr: [String: String] = [
+        "Use the highball command in Terminal or a frontend like ES-DE.": "Utilisez la commande highball dans Terminal ou une interface comme ES-DE.",
+        "Install Command-Line Tool": "Installer l’outil en ligne de commande",
+        "Add to Terminal PATH…": "Ajouter au PATH de Terminal…",
+        "Installed at %@.": "Installé à l’emplacement %@.",
+        "Add Highball to Terminal PATH?": "Ajouter Highball au PATH de Terminal ?",
+        "Add to PATH": "Ajouter au PATH",
+        "Open a new Terminal window and run highball --help.": "Ouvrez une nouvelle fenêtre de Terminal et exécutez highball --help.",
+        "Highball will add ~/.local/bin to ~/.zprofile for new zsh login shells.": "Highball ajoutera ~/.local/bin à ~/.zprofile pour les nouveaux shells de connexion zsh.",
+        "Copy Highball to Applications and open that copy before installing the command-line tool.": "Copiez Highball dans Applications et ouvrez cette copie avant d’installer l’outil en ligne de commande.",
+        "A file already exists at %@. Move it before installing this copy.": "Un fichier existe déjà à l’emplacement %@. Déplacez-le avant d’installer cette copie.",
+        "Highball can add to PATH when ~/.zprofile is a regular file.": "Highball peut modifier le PATH si ~/.zprofile est un fichier ordinaire.",
         "Game settings": "Réglages du jeu",
         "Keep the %@ fix you applied under Game settings": "Conserver le correctif %@ appliqué dans Réglages du jeu",
         "Leave the optional %@ fix alone; it is under Game settings for when the notes say your Mac needs it": "Laisser le correctif facultatif %@ désactivé ; il se trouve dans Réglages du jeu si les notes indiquent que votre Mac en a besoin",

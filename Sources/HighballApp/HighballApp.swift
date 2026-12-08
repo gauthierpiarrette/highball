@@ -1,9 +1,25 @@
 import AppKit
+import HighballCLI
 import HighballKit
 import Sparkle
 import SwiftUI
 
 @main
+enum HighballEntryPoint {
+    @MainActor static func main() {
+        // The bundle executable is Highball. The CLI symlink is lowercase, including on APFS
+        // volumes that treat these names as equal. Check argv[0] before resolving the symlink.
+        if CommandLine.arguments.first?.split(separator: "/").last == "highball" {
+            Task {
+                await HighballCommand.main()
+                exit(EXIT_SUCCESS)
+            }
+            dispatchMain()
+        }
+        HighballApp.main()
+    }
+}
+
 struct HighballApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @State private var state = AppState()

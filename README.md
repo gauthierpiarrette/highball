@@ -91,14 +91,19 @@ unpacks its own ~235 MB client. Under Rosetta that can take 15 to 25 minutes; th
 bottom of the window shows the step, the elapsed time and the range it usually takes. Let it
 finish. If it stalls, relaunch and it resumes.
 
-Everything lives in `~/Library/Application Support/Highball/`. Nothing touches `/usr` or
-`/Library`; deleting that folder is a full uninstall.
+To uninstall, remove Highball.app and `~/Library/Application Support/Highball/`.
+If you set up the CLI in Settings, remove `~/.local/bin/highball` and the Highball block
+in `~/.zprofile` if present.
 
 ⌘C / ⌘V / ⌘A work inside Windows apps — the Command keys are mapped to Ctrl, and Option to
 Alt so Alt-based game bindings keep working. Turn it off per environment (Settings, then
 Environments) for Wine's default, where Command acts as Alt.
 
 <details><summary>Prefer the terminal? The CLI does everything the app does.</summary>
+
+In Highball.app, choose **Settings → Troubleshooting → Install Command-Line Tool** to create
+`~/.local/bin/highball`. Choose **Add to Terminal PATH…** to enable `highball` in new zsh login shells.
+You can also build the standalone CLI from source.
 
 ```sh
 git clone https://github.com/gauthierpiarrette/highball && cd highball        # the app + CLI
