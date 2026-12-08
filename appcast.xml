@@ -5,6 +5,14 @@
     <link>https://github.com/gauthierpiarrette/highball</link>
     <description>Run Windows games on Apple Silicon.</description>
     <item>
+      <title>Highball 0.10.30</title>
+      <description><![CDATA[Steam's window draws on the Wine 11 engines in every mode, Epic games keep their cloud saves on the Mac version too, and Mac games get a Quit button.]]></description>
+      <pubDate>Tue, 08 Dec 2026 14:36:40 +0100</pubDate>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:channel>beta</sparkle:channel>
+      <enclosure url="https://github.com/gauthierpiarrette/highball/releases/download/v0.10.30/Highball-0.10.30.zip" sparkle:version="0.10.30" sparkle:shortVersionString="0.10.30" sparkle:edSignature="r51CgsD9lAZ9NqCwp64xO6IgwVinZZaSYNxElmYLoIac1XwC9qECPUIctqbR/cbFzcAOOrYCMzzsYLG7m9nRDA==" length="10063858" type="application/octet-stream"/>
+    </item>
+    <item>
       <title>Highball 0.10.29</title>
       <description><![CDATA[Diablo II: Resurrected plays, programs move between environments, Simplified Chinese, and new fixes for Tale of Wuxia, Assassin's Creed, RollerCoaster Tycoon 3 and Fort Solis]]></description>
       <pubDate>Tue, 24 Nov 2026 01:30:33 +0100</pubDate>
