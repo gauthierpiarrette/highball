@@ -107,7 +107,7 @@
       "license": "mixed (LGPL-2.1 GStreamer, Apache-2.0 MoltenVK, LGPL gnutls, ...)",
       "sha256": "9fa15479e7ff6abd99c1d07be285fb95f41fc6991586502427152b1f7d6ccb8a",
       "size": 84533420,
-      "url": "https://github.com/Sikarugir-App/Template/releases/download/v1.0/Template-1.0.11.tar.xz"
+      "url": "https://github.com/gauthierpiarrette/highball-engine/releases/download/inputs-sikarugir-v1.0/Template-1.0.11.tar.xz"
     },
     "wine": {
       "extract": {
@@ -118,7 +118,7 @@
       "license": "LGPL-2.1+",
       "sha256": "9da7ee0cbf386522f3a9906943726d9c3c125dbbd9ab120e3cde80e88d6091b2",
       "size": 166304096,
-      "url": "https://github.com/Sikarugir-App/Engines/releases/download/v1.0/WS12WineSikarugir10.0_6.tar.xz",
+      "url": "https://github.com/gauthierpiarrette/highball-engine/releases/download/inputs-sikarugir-v1.0/WS12WineSikarugir10.0_6.tar.xz",
       "version": "wine-10.0 (Sikarugir) revision 6"
     },
     "winetricks": {
