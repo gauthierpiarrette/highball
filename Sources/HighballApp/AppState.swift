@@ -5932,8 +5932,7 @@ final class AppState {
     /// True while any Wine process from any bottle is alive. Every Wine process (wineserver,
     /// preloaders, services) runs from the engines directory, so its path in `ps` is the marker.
     func wineProcessesRunning() -> Bool {
-        guard let ps = try? Shell.capture("/bin/ps", ["axww"]) else { return false }
-        return ps.contains(paths.engines.path)
+        SessionWatch.currentProcessList().contains(paths.engines.path)
     }
 
     /// Stop every bottle's wineserver (and with it all Windows processes).

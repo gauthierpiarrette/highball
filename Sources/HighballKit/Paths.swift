@@ -299,7 +299,7 @@ public enum BugReport {
     /// report button samples any live game process (macOS `sample`, 5 s) into the logs
     /// directory, and the digest names the file so the user attaches it.
     static func sampleRunningGames(paths: HighballPaths) -> [String] {
-        guard let ps = try? Shell.capture("/bin/ps", ["-Ao", "pid=,command="]) else { return [] }
+        guard let ps = try? Shell.capture("/bin/ps", ["-Ao", "pid=,command="], env: SessionWatch.psEnvironment) else { return [] }
         var written: [String] = []
         for (pid, exe) in gameProcesses(fromPS: ps).prefix(2) {
             let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "")
