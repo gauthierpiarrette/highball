@@ -5,6 +5,13 @@
     <link>https://github.com/gauthierpiarrette/highball</link>
     <description>Run Windows games on Apple Silicon.</description>
     <item>
+      <title>Highball 0.10.31</title>
+      <description><![CDATA[Setup works again for new players: Highball downloads its engine files from its own mirror.]]></description>
+      <pubDate>Fri, 11 Dec 2026 16:05:28 +0100</pubDate>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <enclosure url="https://github.com/gauthierpiarrette/highball/releases/download/v0.10.31/Highball-0.10.31.zip" sparkle:version="0.10.31" sparkle:shortVersionString="0.10.31" sparkle:edSignature="0ZZjgSsNKBIW3WZvG7OESgtjMnwhidbuLRQ8eLi6GVg1W6M1IoY5HSzb0GAnrs0KI4quAqtT0gLuoc+Q5GT6Ag==" length="10824250" type="application/octet-stream"/>
+    </item>
+    <item>
       <title>Highball 0.10.30</title>
       <description><![CDATA[Steam's window draws on the Wine 11 engines in every mode, Epic games keep their cloud saves on the Mac version too, and Mac games get a Quit button.]]></description>
       <pubDate>Tue, 08 Dec 2026 14:36:40 +0100</pubDate>
