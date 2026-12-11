@@ -3418,6 +3418,13 @@ final class AppState {
                 }
             }
             let note = headerNote, servedRenderer = served
+            // What the wait looks for, in Details: a launch that never saw a running game, cured
+            // by reopening Highball, left nothing to tell which folder name it watched (highball#629).
+            await MainActor.run {
+                self.appendLog(game.installdir.isEmpty
+                    ? "\(game.name): Steam's record of it names no install folder, so its process can't be recognized"
+                    : "\(game.name): waiting for a process running from steamapps/common/\(game.installdir)")
+            }
             let box = LaunchOutcome()
             let log = logLine(box)
             watchedLaunch(box) {
