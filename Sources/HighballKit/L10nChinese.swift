@@ -3,6 +3,18 @@
 // English keys are stable templates. Keep placeholders and newlines unchanged.
 extension L10n {
     static let zhHans: [String: String] = [
+        "Copy saves": "复制存档",
+        "Copy save folder…": "复制存档文件夹…",
+        "Choose the folder that contains %@’s saves. Quit the game before copying.": "选择包含 %@ 存档的文件夹。请先退出游戏再复制。",
+        "Choose the game's local save folder and make a separate copy. Quit the game first.": "选择游戏的本地存档文件夹并创建副本。请先退出游戏。",
+        "Choose the game's save folder, not an entire drive or Windows user folder.": "请选择游戏存档文件夹，不能选择整个驱动器或 Windows 用户文件夹。",
+        "Copying saves for %@": "正在复制 %@ 的存档",
+        "The selected folder has no files to copy.": "所选文件夹中没有可复制的文件。",
+        "Save copy created": "已创建存档副本",
+        "Show saved copies in Finder": "在访达中显示存档副本",
+        "Links outside the selected folder or with a missing target will be skipped: %lld.": "将跳过指向所选文件夹以外或目标不存在的链接：%lld 个。",
+        "Copy %@ from %@?": "要从 %2$@ 复制 %1$@ 吗？",
+        "Saved copies stay on this Mac until you delete them in Finder.": "存档副本将保留在这台 Mac 上，直至你在访达中将其删除。",
         "Use the highball command in Terminal or a frontend like ES-DE.": "在终端或 ES-DE 等前端中使用 highball 命令。",
         "Install Command-Line Tool": "安装命令行工具",
         "Add to Terminal PATH…": "添加到终端 PATH…",

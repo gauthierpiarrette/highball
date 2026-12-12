@@ -2376,6 +2376,71 @@ final class AppState {
         } catch { fail(error) }
     }
 
+    @objc private func showManualSaveCopies() {
+        NSWorkspace.shared.open(SaveBackups(root: paths.saveBackups).manualFolder)
+    }
+
+    func copyGameSaves(for item: LibraryItem, in bottle: Bottle) {
+        guard !busy, !runningSessions.contains(where: { $0.libraryID == item.id }) else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true; panel.canChooseFiles = false
+        panel.prompt = L("Copy saves")
+        panel.message = String(format: L("Choose the folder that contains %@’s saves. Quit the game before copying."), item.title)
+        let backups = SaveBackups(root: paths.saveBackups)
+        let usersInBottle = UserFolders.userDirectories(driveC: bottle.driveC)
+        panel.directoryURL = usersInBottle.lazy.flatMap { user in
+            EnvironmentSaves.folders.map { user.appending(path: $0, directoryHint: .isDirectory) }
+        }.first { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true } ?? bottle.driveC
+        if FileManager.default.fileExists(atPath: backups.manualFolder.path) {
+            let showCopies = NSButton(title: L("Show saved copies in Finder"), target: self, action: #selector(showManualSaveCopies))
+            showCopies.sizeToFit()
+            panel.accessoryView = showCopies
+            panel.isAccessoryViewDisclosed = true
+        }
+        guard panel.runModal() == .OK, let source = panel.url,
+              !runningSessions.contains(where: { $0.libraryID == item.id }) else { return }
+
+        let candidate = source.resolvingSymlinksInPath().standardizedFileURL.path
+        let driveC = bottle.driveC.resolvingSymlinksInPath().standardizedFileURL.path
+        let users = driveC + "/users"
+        let isTooBroad = candidate == "/" || candidate == users || users.hasPrefix(candidate + "/")
+            || usersInBottle.contains {
+                $0.resolvingSymlinksInPath().standardizedFileURL.path == candidate
+            }
+        guard !isTooBroad else {
+            fail(HighballError.failed(L("Choose the game's save folder, not an entire drive or Windows user folder.")))
+            return
+        }
+
+        runBusy(String(format: L("Copying saves for %@"), item.title)) {
+            let plan = try await Task.detached { try backups.prepareGameSaveCopy(from: source) }.value
+            let skipped = String(format: L("Links outside the selected folder or with a missing target will be skipped: %lld."), Int64(plan.skippedLinks))
+            guard !plan.isEmpty else {
+                let empty = L("The selected folder has no files to copy.")
+                throw HighballError.failed(plan.skippedLinks == 0 ? empty : empty + " " + skipped)
+            }
+            if plan.needsConfirmation {
+                let size = ByteCountFormatter.string(fromByteCount: plan.bytes, countStyle: .file)
+                let alert = NSAlert()
+                alert.messageText = String(format: L("Copy %@ from %@?"), size, source.lastPathComponent)
+                alert.informativeText = L("Saved copies stay on this Mac until you delete them in Finder.")
+                if plan.skippedLinks > 0 { alert.informativeText += " " + skipped }
+                alert.addButton(withTitle: L("Cancel"))
+                alert.addButton(withTitle: L("Copy saves"))
+                guard alert.runModal() == .alertSecondButtonReturn else { throw CancellationError() }
+            }
+            guard !self.runningSessions.contains(where: { $0.libraryID == item.id }) else { throw CancellationError() }
+            guard let copy = try await Task.detached(operation: {
+                try backups.copyGameSaves(plan, title: item.title)
+            }).value else { throw HighballError.failed(L("The selected folder has no files to copy.")) }
+            self.appendLog("copied saves for \(item.title) to \(copy.path)")
+            self.busyDoneOverride = DoneState(title: L("Save copy created"), ctaTitle: L("Show in Finder"), cta: {
+                NSWorkspace.shared.activateFileViewerSelecting([copy])
+            })
+            NSWorkspace.shared.activateFileViewerSelecting([copy])
+        }
+    }
+
     /// The program an item runs: the largest .exe in a Steam or Epic game's folder, a pin's own.
     /// Finding it walks the game's folder, so the answer is kept per item until the next
     /// library refresh: views ask on every evaluation.

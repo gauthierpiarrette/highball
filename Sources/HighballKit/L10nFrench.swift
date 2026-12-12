@@ -1,6 +1,18 @@
 // French dictionary preserved from official upstream.
 extension L10n {
     static let fr: [String: String] = [
+        "Copy saves": "Copier les sauvegardes",
+        "Copy save folder…": "Copier le dossier de sauvegarde…",
+        "Choose the folder that contains %@’s saves. Quit the game before copying.": "Choisissez le dossier qui contient les sauvegardes de %@. Quittez le jeu avant la copie.",
+        "Choose the game's local save folder and make a separate copy. Quit the game first.": "Choisissez le dossier de sauvegarde local du jeu pour en faire une copie. Quittez d’abord le jeu.",
+        "Choose the game's save folder, not an entire drive or Windows user folder.": "Choisissez le dossier de sauvegarde du jeu, et non un disque entier ou un dossier utilisateur Windows.",
+        "Copying saves for %@": "Copie des sauvegardes de %@",
+        "The selected folder has no files to copy.": "Le dossier choisi ne contient aucun fichier à copier.",
+        "Save copy created": "Copie des sauvegardes créée",
+        "Show saved copies in Finder": "Afficher les copies dans le Finder",
+        "Links outside the selected folder or with a missing target will be skipped: %lld.": "Liens ignorés (cible absente ou hors du dossier choisi) : %lld.",
+        "Copy %@ from %@?": "Copier %@ depuis %@ ?",
+        "Saved copies stay on this Mac until you delete them in Finder.": "Les copies restent sur ce Mac jusqu’à leur suppression dans le Finder.",
         "Use the highball command in Terminal or a frontend like ES-DE.": "Utilisez la commande highball dans Terminal ou une interface comme ES-DE.",
         "Install Command-Line Tool": "Installer l’outil en ligne de commande",
         "Add to Terminal PATH…": "Ajouter au PATH de Terminal…",
