@@ -135,6 +135,33 @@ final class WineReparsePointTests: XCTestCase {
         XCTAssertEqual(plain.executableURL(driveC: driveC), plain.launchURL(driveC: driveC), "an ordinary pin is unchanged")
     }
 
+    /// A launcher recipe is recorded only when its program is there. Wine reports 0 for an
+    /// installer whose environment was stopped, and the EA app's tile then said Open over a client
+    /// that was never installed (highball#861). The EA app's own link is followed, and game
+    /// recipes, whose pins name programs no installer step makes, are never held back.
+    func testALauncherRecipeNeedsItsProgramThroughTheLink() throws {
+        let json = """
+        {"id": "ea-app", "kind": "launcher", "title": "EA app", "steps": [
+          {"type": "installer", "url": "https://origin-a.akamaihd.net/EA-Desktop-Client-Download/installer-releases/EAappInstaller.exe", "arguments": [], "label": "EAappInstaller"},
+          {"type": "pin", "pin": {"id": "6B1F0D2A-0000-4000-8000-000000000004", "name": "EA app", "path": "Program Files/Electronic Arts/EA Desktop/EA Desktop/EADesktop.exe", "arguments": [], "environment": {}}}]}
+        """
+        let ea = try JSONDecoder().decode(Recipe.self, from: Data(json.utf8))
+        let driveC = root.appending(path: "drive_c")
+        try FileManager.default.createDirectory(at: driveC, withIntermediateDirectories: true)
+        XCTAssertEqual(ea.missingLauncherPrograms(driveC: driveC), ["EADesktop.exe"], "an install that was stopped or rolled back left nothing")
+        _ = try makeEAInstall(under: driveC)
+        XCTAssertEqual(ea.missingLauncherPrograms(driveC: driveC), [], "the client is found through Wine's link")
+
+        let game = try JSONDecoder().decode(Recipe.self, from: Data(json.replacingOccurrences(of: "\"launcher\"", with: "\"game\"")
+            .replacingOccurrences(of: "EADesktop.exe", with: "Game.exe").utf8))
+        XCTAssertEqual(game.missingLauncherPrograms(driveC: driveC), [], "a game's pin is the game's, its recipe doesn't install it")
+        let noInstaller = try JSONDecoder().decode(Recipe.self, from: Data("""
+        {"id": "x", "kind": "launcher", "title": "X", "steps": [
+          {"type": "pin", "pin": {"id": "6B1F0D2A-0000-4000-8000-000000000005", "name": "X", "path": "x/x.exe", "arguments": [], "environment": {}}}]}
+        """.utf8))
+        XCTAssertEqual(noInstaller.missingLauncherPrograms(driveC: driveC), [], "without an installer step there's nothing to judge")
+    }
+
     // MARK: Undoing the old symlinks
 
     /// What an older Highball left: a relative Mac symlink at the link's name, beside the stub.

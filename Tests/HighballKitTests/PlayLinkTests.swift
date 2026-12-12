@@ -25,6 +25,30 @@ final class PlayLinkTests: XCTestCase {
         let script = MacAppStub.launchScript(url: URL(string: "highball://play/steam/620?t=x")!)
         XCTAssertTrue(script.contains("/usr/bin/open -g 'highball://play/steam/620?t=x'"))
     }
+
+    /// sh hands the stub's link to open exactly as Highball wrote it: an environment's name may
+    /// hold `$` and `'`, which a play link keeps unescaped.
+    func testStubPassesTheLinkVerbatim() throws {
+        let target = PlayLink.Target.pin(bottle: "Cash$$ $(echo x) Tom's", id: UUID())
+        let url = PlayLink.url(for: target, token: "tok")
+        let script = MacAppStub.launchScript(url: url).replacingOccurrences(of: "exec /usr/bin/open -g ", with: "printf %s ")
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/sh"); p.arguments = ["-c", script]
+        let out = Pipe(); p.standardOutput = out
+        try p.run(); p.waitUntilExit()
+        XCTAssertEqual(String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self), url.absoluteString)
+        XCTAssertEqual(PlayLink.parse(url)?.target, target)
+    }
+
+    /// A title is text in the stub's Info.plist: "Mount & Blade II" made a plist macOS rejects.
+    func testStubInfoPlistReadsWithMarkupInTheTitle() throws {
+        let name = MacAppStub.appName(for: "Mount & Blade <II> \"Bannerlord\"")
+        let data = Data(MacAppStub.infoPlist(appName: name, bundleID: "app.highball.stub.x").utf8)
+        let plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+        XCTAssertEqual(plist["CFBundleName"] as? String, name)
+        XCTAssertEqual(plist["CFBundleDisplayName"] as? String, name)
+        XCTAssertEqual(plist["CFBundleExecutable"] as? String, "launch")
+    }
+
     func testShortcutsUseChosenFolderWithoutReplacingAnotherApp() throws {
         let fm = FileManager.default
         let folder = fm.temporaryDirectory.appending(path: "shortcuts-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -34,18 +58,21 @@ final class PlayLinkTests: XCTestCase {
         defer { try? fm.removeItem(at: folder) }
         try Data("original".utf8).write(to: marker)
         let link = PlayLink.url(for: .steam(appid: 620), token: "local")
-        let application = URL(fileURLWithPath: "/Applications/Player's Games/Highball.app")
         let app = try MacAppStub.write(title: "Portal & Co", libraryID: "steam:620", url: link, cover: nil,
-                                       in: folder, application: application)
+                                       in: folder)
         XCTAssertEqual(app.lastPathComponent, "Portal & Co 2.app")
         XCTAssertEqual(try String(contentsOf: marker, encoding: .utf8), "original")
-        XCTAssertEqual(MacAppStub.existing(libraryID: "steam:620", in: folder)?.resolvingSymlinksInPath().path, app.resolvingSymlinksInPath().path)
+        XCTAssertEqual(MacAppStub.index(in: [folder])["steam:620"]?.resolvingSymlinksInPath().path, app.resolvingSymlinksInPath().path)
         let script = try String(contentsOf: app.appending(path: "Contents/MacOS/launch"), encoding: .utf8)
-        XCTAssertTrue(script.contains(#"-a '/Applications/Player'\''s Games/Highball.app'"#))
+        XCTAssertEqual(script, MacAppStub.launchScript(url: link))
         let plist = try XCTUnwrap(NSDictionary(contentsOf: app.appending(path: "Contents/Info.plist")))
         XCTAssertEqual(plist["CFBundleDisplayName"] as? String, "Portal & Co")
 
-        let updated = try MacAppStub.write(title: "Renamed", libraryID: "steam:620", url: link, cover: nil, in: folder)
+        let nextFolder = folder.appending(path: "New folder", directoryHint: .isDirectory)
+        try fm.createDirectory(at: nextFolder, withIntermediateDirectories: false)
+        let updated = try MacAppStub.write(title: "Renamed", libraryID: "steam:620", url: link, cover: nil,
+                                           in: nextFolder, otherFolders: [folder])
+        XCTAssertTrue(MacAppStub.index(in: [nextFolder]).isEmpty)
         XCTAssertEqual(updated.resolvingSymlinksInPath().path, app.resolvingSymlinksInPath().path, "same target uses its existing shortcut")
         XCTAssertEqual(try String(contentsOf: marker, encoding: .utf8), "original")
         try Shell.run("/usr/bin/codesign", ["--verify", "--strict", updated.path])
@@ -57,15 +84,22 @@ final class PlayLinkTests: XCTestCase {
         let contents = folder.appending(path: "Same Name.app/Contents")
         try fm.createDirectory(at: contents.appending(path: "MacOS"), withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: folder) }
-        let first = PlayLink.Target.epic(appName: "a-b")
-        let second = PlayLink.Target.epic(appName: "a_b")
+        let first = PlayLink.Target.epic(appName: "Tom's-game")
+        let second = PlayLink.Target.epic(appName: "Tom_s_game")
         XCTAssertEqual(MacAppStub.bundleID(for: first.libraryID), MacAppStub.bundleID(for: second.libraryID))
         try MacAppStub.infoPlist(appName: "Same Name", bundleID: MacAppStub.bundleID(for: first.libraryID))
             .write(to: contents.appending(path: "Info.plist"), atomically: true, encoding: .utf8)
         let url = PlayLink.url(for: first, token: "local")
-        try "#!/bin/sh\nexec /usr/bin/open -g \"\(url.absoluteString)\"\n"
-            .write(to: contents.appending(path: "MacOS/launch"), atomically: true, encoding: .utf8)
-        XCTAssertNotNil(MacAppStub.existing(libraryID: first.libraryID, in: folder))
-        XCTAssertNil(MacAppStub.existing(libraryID: second.libraryID, in: folder))
+        let scriptURL = contents.appending(path: "MacOS/launch")
+        for script in ["#!/bin/sh\nexec /usr/bin/open \"\(url.absoluteString)\"\n",
+                       "#!/bin/sh\nexec /usr/bin/open -g \"\(url.absoluteString)\"\n",
+                       MacAppStub.launchScript(url: url)] {
+            try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+            let index = MacAppStub.index(in: [folder])
+            let app = try XCTUnwrap(index[first.libraryID])
+            XCTAssertNil(index[second.libraryID])
+            XCTAssertThrowsError(try MacAppStub.remove(libraryID: second.libraryID, at: app))
+            XCTAssertTrue(fm.fileExists(atPath: app.path))
+        }
     }
 }
