@@ -1152,7 +1152,7 @@ struct GameDetailView: View {
                             if state.hasMacApp(libraryID: item.id) {
                                 Button(L("Update the Mac app")) { state.makeMacApp(for: item) }.controlSize(.small)
                                 Button(L("Remove the Mac app")) { state.removeMacApp(libraryID: item.id) }.controlSize(.small)
-                                    .help(L("Moves this game's shortcut in the selected folder to the Trash."))
+                                    .help(L("Moves this game's Mac shortcut to the Trash."))
                             } else if PlayLink.target(for: item) != nil {
                                 Button(L("Make a Mac app…")) { state.makeMacApp(for: item) }.controlSize(.small)
                                     .help(L("Creates a Mac app with this game's icon in the folder set in Highball → Settings → Shortcuts."))
