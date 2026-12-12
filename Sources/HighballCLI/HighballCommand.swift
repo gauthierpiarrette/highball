@@ -2,9 +2,10 @@ import ArgumentParser
 import Foundation
 import HighballKit
 
-@main
-struct Highball: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(
+package struct HighballCommand: AsyncParsableCommand {
+    package init() {}
+
+    package static let configuration = CommandConfiguration(
         commandName: "highball",
         abstract: "Highball — run Windows games on Apple Silicon. Free, open, engine-agnostic.",
         subcommands: [Config.self, Engine.self, Bottle.self, Run.self, LibraryCommand.self, Play.self, QuitCommand.self, PinCommand.self, Recipe.self, Tricks.self, Env.self, Epic.self, GOG.self, Report.self, BugReportCommand.self, Verify.self],
@@ -46,6 +47,7 @@ struct Engine: AsyncParsableCommand {
                     switch r.availability(in: e) {
                     case .available: return r.rawValue
                     case .needsLicence: return "\(r.rawValue) (licence not accepted)"
+                    case let .needsMacOS(v): return "\(r.rawValue) (needs macOS \(v))"
                     case .notShipped: return nil
                     }
                 }.joined(separator: ",")
@@ -415,15 +417,32 @@ struct Run: AsyncParsableCommand {
         let out: (@Sendable (String) -> Void)? = verbose ? echo : nil
         // A Steam game launched from here gets what Play gives it: the variables its recipe
         // scoped to it (highball#198), found from the -applaunch id. Anything else gets none.
+        let pin = b.settings.pins.first { $0.name.lowercased() == program.lowercased() }
+        let launchArguments = (pin?.arguments ?? []) + arguments
+        let steamAppID: Int? = {
+            let target = pin?.path ?? program
+            guard target.lowercased() == "steam.exe" || WineRunner.isSteamExecutable(target),
+                  let i = launchArguments.firstIndex(of: "-applaunch"), i + 1 < launchArguments.count else { return nil }
+            return Int(launchArguments[i + 1])
+        }()
         let scoped: [String: String] = {
-            guard let i = arguments.firstIndex(of: "-applaunch"), i + 1 < arguments.count,
-                  let appid = Int(arguments[i + 1]) else { return [:] }
+            guard let appid = steamAppID else { return [:] }
             let db = GameDB(directories: GameDB.defaultDirectories())
             return b.settings.environment(forGame: db[appid]?.id)
         }()
         if !scoped.isEmpty { print("with the game's own variables: " + scoped.keys.sorted().joined(separator: ", ")) }
+        if steamAppID != nil {
+            var mode = renderer ?? pin?.renderer
+            if pin != nil, let requested = mode, requested.unavailableReason(in: eng) != nil { mode = nil }
+            let extra = (pin?.environment ?? [:]).merging(scoped) { _, new in new }
+            switch try await runner.restartSteamIfMismatched(renderer: mode, extraEnvironment: extra) {
+            case .restarted(let why): print("Restarted Steam: \(why)")
+            case .kept(let why, _): print("Kept the running Steam client because a game is open: \(why)")
+            case .noClient, .serves: break
+            }
+        }
         let result: LaunchResult
-        if let pin = b.settings.pins.first(where: { $0.name.lowercased() == program.lowercased() }) {
+        if let pin {
             var p = pin
             if let renderer { p.renderer = renderer }
             p.arguments += arguments
@@ -453,7 +472,7 @@ struct Run: AsyncParsableCommand {
                                             program: exe.path == named.path ? nil : program, onOutput: out)
         } else if FileManager.default.fileExists(atPath: program) {
             let exe = URL(fileURLWithPath: program)
-            result = try await runner.start(exe, arguments: arguments, renderer: renderer,
+            result = try await runner.start(exe, arguments: arguments, renderer: renderer, extraEnvironment: scoped,
                                             workingDirectory: exe.deletingLastPathComponent(), onOutput: out)
         } else {
             // Not a pin, not a Windows path, not a local file: let Wine resolve it (cmd, dxdiag,
@@ -461,7 +480,7 @@ struct Run: AsyncParsableCommand {
             if !b.settings.pins.isEmpty {
                 print("note: '\(program)' is not a pin of this bottle (pins: \(b.settings.pins.map(\.name).joined(separator: ", "))) — passing it to Wine as a program name")
             }
-            result = try await runner.run([program] + arguments, renderer: renderer, label: program, onOutput: out)
+            result = try await runner.run([program] + arguments, renderer: renderer, extraEnvironment: scoped, label: program, onOutput: out)
         }
         if let note = result.note { print("note: \(note)") }
         print("exit=\(result.exitStatus) after \(Int(result.duration))s — log: \(result.log.path)")
@@ -976,9 +995,11 @@ struct LibraryCommand: AsyncParsableCommand {
     func run() async throws {
         let paths = HighballPaths()
         let names = NameStore(paths: paths).names()
+        let hiddenIDs = LibraryStore(paths: paths).hiddenIDs()
         let entries = currentLibrary(paths: paths, epic: true)
             .filter { !installed || $0.installedAnywhere }
-            .map { LibraryListing.entry($0, title: NameStore.name(for: $0.id, in: names) ?? $0.title) }
+            .map { LibraryListing.entry($0, title: NameStore.name(for: $0.id, in: names) ?? $0.title,
+                                        hidden: LibraryStore.isHidden($0.id, in: hiddenIDs)) }
             .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
         if json {
             let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -997,10 +1018,11 @@ struct Play: AsyncParsableCommand {
             pin:<environment>:<uuid> or battlenet:<product code>, and launcher:<id> opens a launcher. Highball starts it with \
             the game's own settings and stays in the background, the way a game's Mac app does. \
             With --wait the command returns once the game has quit, for frontends such as ES-DE, \
-            and Highball and Steam keep running. It follows the games Highball runs in its \
-            environments, so a game Steam for Mac starts ends the wait only at --start-timeout.
+            and Highball and Steam keep running. A game that isn't installed fails the command at once, \
+            with or without --wait, after Highball shows what it can do with it. It follows the games Highball runs in its \
+            environments and the Mac builds it starts, Steam for Mac's included.
             """)
-    @Argument(help: "The game's library id.") var id: String
+    @Argument(help: "The game's library id, as `highball library` lists it (for example steam:620).") var id: String
     @Flag(help: "Return only once the game has quit.") var wait = false
     @Option(help: "With --wait, how many seconds the game has to start before the command gives up.") var startTimeout: Int = 600
 
@@ -1010,6 +1032,7 @@ struct Play: AsyncParsableCommand {
         }
         let paths = HighballPaths()
         // A typo fails here and now, not as an alert in the app and a wait that never ends.
+        var notInstalled = false
         switch target {
         case .launcher:
             break
@@ -1019,9 +1042,10 @@ struct Play: AsyncParsableCommand {
                 fail("\(id) is not an installed Epic game in this Highball. `highball library --installed` lists what can be played.")
             }
         case .steam, .gog, .pin, .battlenet:
-            guard currentLibrary(paths: paths, epic: false).contains(where: { $0.id == target.libraryID }) else {
+            guard let item = currentLibrary(paths: paths, epic: false).first(where: { $0.id == target.libraryID }) else {
                 fail("\(id) is not in this Highball's library. `highball library` lists the ids.")
             }
+            notInstalled = !item.installed && !item.installedOnMac
         }
         // The link the game's Mac app opens, with this install's token, so the app starts it
         // without asking; -g keeps Highball behind the game (MacAppStub.launchScript).
@@ -1032,6 +1056,10 @@ struct Play: AsyncParsableCommand {
         try open.run()
         open.waitUntilExit()
         guard open.terminationStatus == 0 else { fail("macOS could not open the Highball app (open exited with \(open.terminationStatus))") }
+        // A game that isn't installed never starts: the app asks about it in its window, and the
+        // wait used to run to --start-timeout. The question is up, so stop here, with or without
+        // --wait, so a script sees the failure in the exit status (highball#432).
+        if notInstalled { fail("\(id) is not installed, so it won't start. Highball shows what it can do with it in its window.") }
         guard wait else { return }
         if case .launcher = target { return }   // a launcher is not a game the app follows
 

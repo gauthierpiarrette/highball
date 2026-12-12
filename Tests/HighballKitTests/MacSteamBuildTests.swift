@@ -1,7 +1,7 @@
 import XCTest
 @testable import HighballKit
 
-final class MacSteamBuildTests: XCTestCase {
+final class MacSteamBuildTests: EnglishCopyTestCase {
     private func entry(_ json: String) throws -> GameDBEntry {
         try JSONDecoder().decode(GameDBEntry.self, from: Data(json.utf8))
     }
@@ -85,6 +85,18 @@ final class MacSteamBuildTests: XCTestCase {
         let forza = try XCTUnwrap(SteamLibrary.parseManifest(dir.appending(path: "appmanifest_2483190.acf")))
         XCTAssertTrue(forza.installedByWindowsSteam)
         XCTAssertFalse(try XCTUnwrap(SteamLibrary.parseManifest(dir.appending(path: "appmanifest_588650.acf"))).installedByWindowsSteam)
+    }
+
+    /// The strip's Quit asks the apps running from the game's folder to quit. Without the library
+    /// the folder was unknown, so Quit found nothing for any Steam for Mac game (highball#881).
+    func testEachInstallKnowsItsFolder() throws {
+        let root = try macSteam([
+            "root": [(2379780, "Balatro", 4)],
+            "External Drive": [(588650, "Dead Cells", 4)],
+        ])
+        let folders = Dictionary(uniqueKeysWithValues: MacSteam.installedGames(root: root).map { ($0.appid, $0.installFolder?.standardizedFileURL.path) })
+        XCTAssertEqual(folders[2379780], root.appending(path: "steamapps/common/Balatro").standardizedFileURL.path)
+        XCTAssertEqual(folders[588650], root.deletingLastPathComponent().appending(path: "External Drive/steamapps/common/Dead Cells").standardizedFileURL.path)
     }
 
     func testNoSteamForMacIsNothingInstalled() {

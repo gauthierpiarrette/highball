@@ -299,7 +299,7 @@ public enum BugReport {
     /// report button samples any live game process (macOS `sample`, 5 s) into the logs
     /// directory, and the digest names the file so the user attaches it.
     static func sampleRunningGames(paths: HighballPaths) -> [String] {
-        guard let ps = try? Shell.capture("/bin/ps", ["-Ao", "pid=,command="]) else { return [] }
+        guard let ps = try? Shell.capture("/bin/ps", ["-Ao", "pid=,command="], env: SessionWatch.psEnvironment) else { return [] }
         var written: [String] = []
         for (pid, exe) in gameProcesses(fromPS: ps).prefix(2) {
             let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "")
@@ -317,7 +317,7 @@ public enum BugReport {
     /// started by a launcher client that Highball did not spawn.
     static func logDirectories(_ paths: HighballPaths) -> [URL] {
         var dirs = [paths.logs]
-        let bottles = (try? FileManager.default.contentsOfDirectory(at: paths.bottles, includingPropertiesForKeys: nil)) ?? []
+        let bottles = (try? BottleStore.entries(of: paths.bottles)) ?? []
         dirs += bottles.map { $0.appending(path: "drive_c/highball/logs") }
         return dirs.filter { FileManager.default.fileExists(atPath: $0.path) }
     }

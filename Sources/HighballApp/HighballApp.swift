@@ -1,9 +1,25 @@
 import AppKit
+import HighballCLI
 import HighballKit
 import Sparkle
 import SwiftUI
 
 @main
+enum HighballEntryPoint {
+    @MainActor static func main() {
+        // The bundle executable is Highball. The CLI symlink is lowercase, including on APFS
+        // volumes that treat these names as equal. Check argv[0] before resolving the symlink.
+        if CommandLine.arguments.first?.split(separator: "/").last == "highball" {
+            Task {
+                await HighballCommand.main()
+                exit(EXIT_SUCCESS)
+            }
+            dispatchMain()
+        }
+        HighballApp.main()
+    }
+}
+
 struct HighballApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @State private var state = AppState()
@@ -256,6 +272,7 @@ struct ContentView: View {
         .homeMoveAsk(state)
         .sheet(isPresented: $state.showEpicSignIn) { EpicSignInSheet() }
         .sheet(isPresented: $state.showGOGSignIn) { GOGSignInSheet() }
+        .epicGameUpdateAsk(state)
         .gogSaveConflictAsk(state)
         .gogRemovalWithoutBackupAsk(state)
         .epicRemovalWithoutCopyAsk(state)
@@ -413,12 +430,8 @@ private func homeMoveAskMessage(to target: URL, from source: URL) -> String {
 // in reasonable time", CI and the nightly E2E on 2026-09-08) while Xcode 26 took it fine.
 private extension View {
     @MainActor func runDroppedDialog(_ state: AppState, target: Bottle?) -> some View {
-        self.confirmationDialog(String(format: L("Run %@ in %@?"), state.pendingRun?.lastPathComponent ?? "", target?.name ?? ""),
-                            isPresented: .init(get: { state.pendingRun != nil }, set: { if !$0 { state.pendingRun = nil; state.pendingRunBottle = nil } }),
-                            titleVisibility: .visible) {
-            Button(L("Run")) { if let u = state.pendingRun, let b = target { state.runDropped(u, in: b, andPin: false) }; state.pendingRun = nil }
-            Button(L("Run and add to Programs")) { if let u = state.pendingRun, let b = target { state.runDropped(u, in: b, andPin: true) }; state.pendingRun = nil }
-            Button(L("Cancel"), role: .cancel) { state.pendingRun = nil }
+        self.sheet(isPresented: .init(get: { state.pendingRun != nil }, set: { if !$0 { state.pendingRun = nil; state.pendingRunBottle = nil } })) {
+            RunProgramSheet(initial: target?.name)
         }
     }
     @MainActor func d3dMetalAsk(_ state: AppState) -> some View {
@@ -531,6 +544,33 @@ private extension View {
             Text(GamePageCopy.updateAsk(recipe: pending.recipe, engineID: pending.engineID, canPlay: pending.play != nil))
         }
     }
+    @MainActor func epicGameUpdateAsk(_ state: AppState) -> some View {
+        self.alert(state.pendingEpicUpdate.map { String(format: L("Before playing %@"), $0.title) } ?? "",
+                   isPresented: .init(get: { state.pendingEpicUpdate != nil }, set: { if !$0 { state.pendingEpicUpdate = nil } }),
+                   presenting: state.pendingEpicUpdate) { prompt in
+            if case .available = prompt.status {
+                Button(L("Update and Play")) { state.resolveEpicUpdate(.update) }
+            } else {
+                Button(L("Try again")) { state.resolveEpicUpdate(.check) }
+            }
+            if prompt.status.canPlayInstalled {
+                Button(L("Play without updating")) { state.resolveEpicUpdate(.playInstalled) }
+            }
+            Button(L("Cancel"), role: .cancel) { state.pendingEpicUpdate = nil }
+        } message: { prompt in
+            switch prompt.status {
+            case let .available(installed, latest, true):
+                Text(String(format: L("Installed version: %@\nAvailable version: %@\n\nUpdate now or play the installed version."), installed, latest))
+            case .available:
+                Text(L("This installation has an unfinished update or needs repair. Finish the update before playing."))
+            case .unavailable(_, true):
+                Text(L("Highball couldn't check Epic for updates. Try again, or play the installed version."))
+            default:
+                Text(L("Highball couldn't check Epic for updates, and this installation needs an update or repair before it can start. Try again."))
+            }
+        }
+    }
+
     /// Epic keeps one build per game: switching to the Mac one removes the Windows one once the
     /// Mac one is in (EpicBuildSwitch), and removing the Mac one means downloading it again to play it. A GOG Mac build goes to
     /// the Trash only once the player has seen what goes.
@@ -591,7 +631,7 @@ private extension View {
             }
             Button(L("Cancel"), role: .cancel) { state.pendingUninstall = nil }
         } message: { pending in
-            Text(Uninstall.confirmation(route: pending.route, sizeOnDisk: pending.item.sizeOnDisk))
+            Text(Uninstall.confirmation(route: pending.route, sizeOnDisk: pending.item.sizeOnDisk, language: L10n.currentLanguage))
         }
     }
 
@@ -772,7 +812,7 @@ private extension View {
                     NSWorkspace.shared.open(BugReport.url(version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"))
                 }
             }
-            Button("OK", role: .cancel) { state.errorMessage = nil }
+            Button(L("OK"), role: .cancel) { state.errorMessage = nil }
         } message: {
             // The meaning, in words; exit codes, paths and raw output live behind Details.
             Text(state.errorIsPartialSuccess ? (state.errorMessage ?? "") : (state.errorRecovery?.meaning ?? ""))
@@ -857,6 +897,51 @@ struct CreateBottleSheet: View {
     private var nameProblem: String? { BottleStore.nameProblem(name) }
 }
 
+/// What runs a Windows program opened from the Finder, the File menu or a drop, and where: the
+/// environment it was dropped on or the default one first, any other one picked here. A program
+/// double clicked in the Finder always went to the default environment, and the only way to run it
+/// elsewhere was to drag it onto that environment's page (highball#754).
+struct RunProgramSheet: View {
+    @Environment(AppState.self) private var state
+    @Environment(\.dismiss) private var dismiss
+    @State private var bottleName: String
+
+    init(initial: String?) { _bottleName = State(initialValue: initial ?? "") }
+
+    var body: some View {
+        let target = state.bottles.first { $0.name == bottleName } ?? state.defaultBottle
+        VStack(alignment: .leading, spacing: 14) {
+            Text(String(format: L("Run %@?"), state.pendingRun?.lastPathComponent ?? "")).font(.title3.bold())
+            if state.bottles.count > 1 {
+                Picker(L("Environment"), selection: Binding(get: { target?.name ?? "" }, set: { bottleName = $0 })) {
+                    ForEach(state.bottles, id: \.name) { Text(verbatim: $0.name).tag($0.name) }
+                }
+                .frame(width: 360)
+            } else if let target {
+                Text(String(format: L("In the environment '%@'."), target.name)).foregroundStyle(.secondary)
+            }
+            HStack {
+                Spacer()
+                Button(L("Cancel")) { close() }.keyboardShortcut(.cancelAction)
+                Button(L("Run and add to Programs")) { run(in: target, andPin: true) }
+                Button(L("Run")) { run(in: target, andPin: false) }.keyboardShortcut(.defaultAction)
+            }
+            .disabled(target == nil)
+        }
+        .padding(24)
+    }
+
+    private func run(in bottle: Bottle?, andPin: Bool) {
+        if let url = state.pendingRun, let bottle { state.runDropped(url, in: bottle, andPin: andPin) }
+        close()
+    }
+
+    private func close() {
+        state.pendingRun = nil; state.pendingRunBottle = nil
+        dismiss()
+    }
+}
+
 struct LogSheet: View {
     @Environment(AppState.self) private var state
     @Environment(\.dismiss) private var dismiss
@@ -871,6 +956,9 @@ struct LogSheet: View {
                 }
                 Text(state.busy ? state.busyTitle : (state.doneState?.title ?? L("Done"))).font(.headline)
                 Spacer()
+                if state.canSkipEpicUpdateCheck {
+                    Button(L("Play without updating")) { state.skipEpicUpdateCheck(); dismiss() }
+                }
                 Button(state.busy ? "Hide" : "Close") { dismiss() }
             }
             if !state.stage.isEmpty {
@@ -905,21 +993,23 @@ struct LogSheet: View {
                 Button(ctaTitle) { dismiss(); done.cta?() }
                     .buttonStyle(.borderedProminent)
             }
-            DisclosureGroup(L("Details")) {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 1) {
-                            ForEach(Array(state.logLines.enumerated()), id: \.offset) { i, line in
-                                Text(line).font(.system(size: 11, design: .monospaced))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .id(i)
-                            }
+            // The output shows at once, at a fixed height. This sheet is what the strip's Details
+            // opens, and a second Details inside it, which grew the sheet when opened, left the
+            // sheet blank on macOS 27 (highball#842).
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 1) {
+                        ForEach(Array(state.logLines.enumerated()), id: \.offset) { i, line in
+                            Text(line).font(.system(size: 11, design: .monospaced))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .id(i)
                         }
                     }
-                    .onChange(of: state.logLines.count) { _, n in proxy.scrollTo(max(0, n - 1)) }
-                    .frame(height: 240)
-                    .background(.quaternary.opacity(0.4))
                 }
+                .onAppear { proxy.scrollTo(max(0, state.logLines.count - 1)) }
+                .onChange(of: state.logLines.count) { _, n in proxy.scrollTo(max(0, n - 1)) }
+                .frame(height: 240)
+                .background(.quaternary.opacity(0.4))
             }
             .frame(width: 620)
         }

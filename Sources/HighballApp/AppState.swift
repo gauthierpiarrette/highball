@@ -37,6 +37,15 @@ final class AppState {
     /// before opening the window; the TabView binds its selection to it.
     var settingsTab: SettingsTab = .environments
     var gamesByBottle: [String: [SteamGame]] = [:]
+    /// The library can look empty while its first store scans are still running. Keep the
+    /// connect/install empty state out of view until those scans have had a chance to populate it.
+    private(set) var steamOwnedLibraryLoaded = false
+    private(set) var epicLibraryLoaded = false
+    private(set) var gogLibraryLoaded = false
+    private(set) var gogMacLibraryLoaded = false
+    var libraryLoading: Bool {
+        !steamOwnedLibraryLoaded || !epicLibraryLoaded || !gogLibraryLoaded || !gogMacLibraryLoaded || epicLoading || gogLoading
+    }
     /// What Battle.net installed in each bottle, from its own records (BattleNetLibrary, highball#417).
     var battleNetByBottle: [String: [BattleNetGame]] = [:]
     /// The Steam account's games per bottle, installed or not (SteamOwnedLibrary, highball#199).
@@ -243,7 +252,7 @@ final class AppState {
         autoUpdateTried = true
         let prefixes = bottles.map(\.url)
         Task { [weak self] in
-            let steamUp = await Task.detached { prefixes.contains { WineRunner.steamIsRunning(inPrefix: $0) } }.value
+            let steamUp = await Task.detached { !WineRunner.runningSteamPrefixes(in: prefixes).isEmpty }.value
             await MainActor.run {
                 guard let self else { return }
                 if steamUp { self.appendLog("engine \(update.id) is ready; it applies itself once Steam is closed"); self.autoUpdateTried = false; return }
@@ -511,7 +520,37 @@ final class AppState {
         if item.source == .epic { epicPlayMac(item); return }
         guard let appid = item.steamAppID else { return }
         recordPlay(item)
-        _ = openInSteamForMac(URL(string: "steam://run/\(appid)")!)
+        if openInSteamForMac(URL(string: "steam://run/\(appid)")!),
+           let game = macSteamGames.first(where: { $0.appid == appid }), !game.installdir.isEmpty {
+            watchMacSteamGame(item.id, markers: SessionWatch.markers(installdir: game.installdir))
+        }
+    }
+
+    /// Follows a game Steam for Mac started for Highball by its process, whose path runs through
+    /// its steamapps/common folder: up to ten minutes for it to appear (Steam may update it first),
+    /// then until it quits. `highball play --wait` reads it (writeRunningGames), and the strip
+    /// shows it starting, then running (macRuns).
+    private func watchMacSteamGame(_ id: String, markers: [String]) {
+        macSteamStarting.insert(id)
+        Task { [weak self] in
+            defer { self?.macSteamStarting.remove(id) }
+            var seen = false
+            for _ in 0..<300 {
+                try? await Task.sleep(for: .seconds(2))
+                let alive = SessionWatch.isAlive(markers: markers, ps: await Self.processList())
+                guard let self else { return }
+                if alive, !seen {
+                    seen = true; self.macLaunchedAt[id] = Date()
+                    self.macSteamStarting.remove(id); self.macSteamRunning.insert(id)
+                }
+                if seen, !alive { self.macSteamRunning.remove(id); return }
+            }
+            while seen {
+                try? await Task.sleep(for: .seconds(2))
+                guard let self else { return }
+                if !SessionWatch.isAlive(markers: markers, ps: await Self.processList()) { self.macSteamRunning.remove(id); return }
+            }
+        }
     }
 
     /// Hands the game to Steam for Mac, whose own dialog asks where to put it; without it, the
@@ -747,7 +786,7 @@ final class AppState {
             case .needsLicence:
                 pendingD3DMetal = (item, bottle, engine)
                 return
-            case .notShipped:
+            case .notShipped, .needsMacOS:
                 // The mode the game's recipe names comes first: the per-game mode a player chose on another route
                 // follows the game to an engine that lacks it (D3DMetal, on the native arm64 line).
                 let named = fixRecipe(for: item)?.renderer.flatMap { $0.availability(in: engine) == .available ? $0 : nil }
@@ -901,6 +940,7 @@ final class AppState {
             }
             await MainActor.run { [accountsByBottle, early, signedIn] in
                 guard let self else { return }
+                self.steamOwnedLibraryLoaded = true
                 if accountsByBottle != self.steamAccountsByBottle {
                     self.steamAccountsByBottle = accountsByBottle
                     var seen = Set<UInt64>()
@@ -1218,7 +1258,8 @@ final class AppState {
     static func relaunch() {
         let bundle = Bundle.main.bundleURL.path
         let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/sh")
-        p.arguments = ["-c", "sleep 1; /usr/bin/open -n \"\(bundle)\""]
+        // The path goes in as $0, not into the script: a folder named with $ or " would break it.
+        p.arguments = ["-c", "sleep 1; /usr/bin/open -n \"$0\"", bundle]
         try? p.run()
         NSApp.terminate(nil)
     }
@@ -1233,11 +1274,21 @@ final class AppState {
     /// finishing in an open Steam window), so the library follows without a relaunch.
     @ObservationIgnored private var installWatcher: DirectoryWatcher?
 
-    /// The directories whose entries change when a game is installed or removed: the steamapps
-    /// of each Steam library folder (appmanifest files), the folder Epic installs land in, and the
-    /// folders GOG installs land in (the first of which is that same Games folder).
-    private func installDirectories(of bottle: Bottle) -> [URL] {
-        GOGStore.installRoots(driveC: bottle.driveC) + SteamLibrary.steamappsDirectories(of: bottle)
+    @ObservationIgnored private var installDirectories = InstallWatchDirectories(windowsSteam: [], other: [])
+
+    private func watchInstallDirectories() {
+        if installWatcher == nil {
+            installWatcher = DirectoryWatcher { [weak self] paths in
+                guard let self else { return }
+                if self.installDirectories.affectsOnlyWindowsSteam(paths) { self.refreshSteamInstalls() }
+                else { self.refreshInstalledGames() }
+            }
+        }
+        // Epic and GOG share drive_c/Games. A Mac Steam library can also point at a bottle's library.
+        installDirectories = InstallWatchDirectories(
+            windowsSteam: bottles.flatMap(SteamLibrary.steamappsDirectories(of:)),
+            other: bottles.flatMap { GOGStore.installRoots(driveC: $0.driveC) } + MacSteam.steamappsDirectories())
+        installWatcher?.watch(installDirectories.directories)
     }
 
     /// The cheap part of `refresh`: installed games only. Runs on every install-record change,
@@ -1256,10 +1307,7 @@ final class AppState {
     /// The Windows Steam part of `refreshInstalledGames`, without legendary, so the client watch
     /// can run it every few seconds of a long download for the price of a few directory reads.
     func refreshSteamInstalls() {
-        // Re-arm first: a steamapps that did not exist at the last full refresh (Steam was
-        // installed after launch, or a library folder was added) is only watched from here on,
-        // and a replaced one is reopened.
-        installWatcher?.watch(bottles.flatMap(installDirectories) + MacSteam.steamappsDirectories())
+        watchInstallDirectories()
         let games = Dictionary(bottles.map { ($0.name, SteamLibrary.games(in: $0)) }, uniquingKeysWith: { a, _ in a })
         if games != gamesByBottle { gamesByBottle = games; forgetProgramExecutables(); rebuildLibrary() }
     }
@@ -1337,8 +1385,7 @@ final class AppState {
         if selectedBottle == nil { selectedBottle = bottles.first?.name }
         // Never trap on duplicate names (a Finder-duplicated bottle crashed the app at launch — issue #13).
         gamesByBottle = Dictionary(bottles.map { ($0.name, SteamLibrary.games(in: $0)) }, uniquingKeysWith: { a, _ in a })
-        if installWatcher == nil { installWatcher = DirectoryWatcher { [weak self] in self?.refreshInstalledGames() } }
-        installWatcher?.watch(bottles.flatMap(installDirectories) + MacSteam.steamappsDirectories())
+        watchInstallDirectories()
         macSteamGames = MacSteam.installedGames()
         readBattleNetInstalls()
         startSteamClientWatch()
@@ -1677,7 +1724,7 @@ final class AppState {
     /// here: D3DMetal is asked for at the first game that needs it.
     func getStarted() {
         guard let manifestURL = Self.bundledManifest else {
-            fail(HighballError.failed("No engine manifest is bundled. Reinstall Highball.")); return
+            fail(HighballError.failed(L("No engine manifest is bundled. Reinstall Highball."))); return
         }
         runBusy(L("Setting up Highball"),
                 expected: L("usually 5–15 minutes"),
@@ -1742,9 +1789,9 @@ final class AppState {
             // "Rosetta 2 update is not available" comes back when macOS cannot load Apple's update
             // catalog at all; running the same command in Terminal then fails the same way (highball#413).
             if said.localizedCaseInsensitiveContains("is not available") || said.localizedCaseInsensitiveContains("software update server") {
-                throw HighballError.failed("macOS could not get Rosetta from Apple's software update server. Check that this Mac can reach Apple's servers (a VPN, firewall or content filter can block them, and so can a managed Mac's settings), then press Get started again. (\(said.suffix(200)))")
+                throw HighballError.failed(String(format: L("macOS could not get Rosetta from Apple's software update server. Check that this Mac can reach Apple's servers (a VPN, firewall or content filter can block them, and so can a managed Mac's settings), then press Get started again. (%@)"), String(describing: said.suffix(200))))
             }
-            throw HighballError.failed("Rosetta did not install. In Terminal, run: softwareupdate --install-rosetta --agree-to-license, then press Get started again. (\(said.suffix(200)))")
+            throw HighballError.failed(String(format: L("Rosetta did not install. In Terminal, run: softwareupdate --install-rosetta --agree-to-license, then press Get started again. (%@)"), String(describing: said.suffix(200))))
         }
     }
 
@@ -1758,7 +1805,7 @@ final class AppState {
     /// Makes the default environment for a Mac that has the engine but no bottle yet.
     func makeDefaultEnvironment() {
         guard let engine = defaultEngine else {
-            fail(HighballError.failed("No engine is installed yet. Restart Highball to finish setup.")); return
+            fail(HighballError.failed(L("No engine is installed yet. Restart Highball to finish setup."))); return
         }
         guard !busy else { return }   // already preparing; the strip shows it
         runBusy(L("Preparing your Windows environment"), expected: L("about 90 seconds"),
@@ -1775,15 +1822,28 @@ final class AppState {
     func openOrInstallLauncher(_ id: String, short: String) {
         guard let bottle = defaultBottle else { makeDefaultEnvironment(); return }
         let fresh = bottles.first { $0.name == bottle.name } ?? bottle
-        if fresh.settings.recipes.contains(id),
-           let pin = fresh.settings.pins.first(where: { $0.name.lowercased().hasPrefix(short.lowercased().prefix(5)) }) {
+        if let pin = installedLauncherPin(id, short: short, in: fresh) {
             launch(pin: pin, in: fresh)
         } else {
             applyRecipe(id, to: fresh)
         }
     }
 
-    func launcherInstalled(_ id: String) -> Bool { defaultBottle?.settings.recipes.contains(id) ?? false }
+    func launcherInstalled(_ id: String) -> Bool {
+        guard let bottle = defaultBottle, let short = BottleView.launcherMeta.first(where: { $0.id == id })?.short else { return false }
+        return installedLauncherPin(id, short: short, in: bottle) != nil
+    }
+
+    /// A launcher counts as installed when its recipe is recorded and its program is there. The
+    /// record alone said Open over an EA app whose install had been stopped or rolled back, and
+    /// the tile then only ever started a missing program and never offered the installer again
+    /// (highball#861). A recorded launcher whose program is gone installs again from its tile.
+    func installedLauncherPin(_ id: String, short: String, in bottle: Bottle) -> Pin? {
+        guard bottle.settings.recipes.contains(id),
+              let pin = bottle.settings.pins.first(where: { $0.name.lowercased().hasPrefix(short.lowercased().prefix(5)) }),
+              FileManager.default.fileExists(atPath: pin.executableURL(driveC: bottle.driveC).path) else { return nil }
+        return pin
+    }
 
     func installSteam() {
         guard let bottle = defaultBottle else { makeDefaultEnvironment(); return }
@@ -2171,15 +2231,15 @@ final class AppState {
     /// installed downloads first, with the licences accepted on installed engines.
     func createBottle(name: String, recipeID: String?, engineID: String? = nil) {
         guard let fallback = defaultEngine else {
-            fail(HighballError.failed("No engine is installed yet. Reinstall Highball, or restart it to finish setup.")); return
+            fail(HighballError.failed(L("No engine is installed yet. Reinstall Highball, or restart it to finish setup."))); return
         }
         guard !busy else {
-            fail(HighballError.failed("Highball is already busy. Wait for the current step to finish, then try again — its progress is on the strip at the bottom of the window.")); return
+            fail(HighballError.failed(L("Highball is already busy. Wait for the current step to finish, then try again — its progress is on the strip at the bottom of the window."))); return
         }
         let chosen = engineID.flatMap { id in engines.first { $0.id == id } }
         let download = chosen == nil ? engineID.flatMap { id in Self.knownManifests.first { $0.id == id } } : nil
         if let engineID, chosen == nil, download == nil {
-            fail(HighballError.failed("Engine \(engineID) is not offered by this version of Highball.")); return
+            fail(HighballError.failed(String(format: L("Engine %@ is not offered by this version of Highball."), String(describing: engineID)))); return
         }
         let accepted = Set(engines.flatMap { $0.manifest.acceptedLicenses ?? [] })
         runBusy(String(format: L("Creating the %@ environment — first boot takes about 90 seconds"), name),
@@ -2237,7 +2297,7 @@ final class AppState {
         if let missing = recipe.engineUnknown(current: engine.manifest, known: Self.knownManifests) {
             pendingUpdate = (recipe, missing, nil); return
         }
-        runBusy("Installing \(recipe.title)",
+        runBusy(String(format: L("Installing %@"), recipe.title),
                 done: done ?? DoneState(title: String(format: L("%@ installed"), recipe.title), ctaTitle: nil, cta: nil),
                 stop: .killBottleThenRepair(bottle, label: L("Stop and repair")),
                 cleanup: { [weak self] in self?.applyingRecipe = nil }) { [self] in
@@ -2288,6 +2348,7 @@ final class AppState {
         // A program its GOG tile now stands for has no tile of its own: a Mac app made for it before
         // still plays it, as the GOG game (launch(pin:)), and does not say it is not in the library.
         if let item = libraryItems.first(where: { $0.id == request.target.libraryID })
+            ?? LibraryIndex.pinItem(forLink: request.target, in: libraryItems)
             ?? LibraryIndex.coveredPinItem(forLink: request.target, bottles: bottles, gogInstalledByBottle: gogInstalledByBottle) {
             deferredPlayLink = nil
             if request.token == PlayLink.token(in: paths) { play(item) } else { pendingPlayLink = item }
@@ -2297,7 +2358,7 @@ final class AppState {
         // next rebuildLibrary. Give up after 20 s so a bad link does not linger forever.
         if let first = deferredPlayLink, Date().timeIntervalSince(first.at) > 20 {
             deferredPlayLink = nil
-            fail(HighballError.failed("That game is not in this Highball's library."))
+            fail(HighballError.failed(L("That game is not in this Highball's library.")))
         } else if deferredPlayLink == nil {
             deferredPlayLink = (request, Date())
         }
@@ -2315,14 +2376,27 @@ final class AppState {
         } catch { fail(error) }
     }
 
+    @objc private func showManualSaveCopies() {
+        NSWorkspace.shared.open(SaveBackups(root: paths.saveBackups).manualFolder)
+    }
+
     func copyGameSaves(for item: LibraryItem, in bottle: Bottle) {
         guard !busy, !runningSessions.contains(where: { $0.libraryID == item.id }) else { return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true; panel.canChooseFiles = false
         panel.prompt = L("Copy saves")
         panel.message = String(format: L("Choose the folder that contains %@’s saves. Quit the game before copying."), item.title)
-        let windowsUser = bottle.driveC.appending(path: "users/\(NSUserName())", directoryHint: .isDirectory)
-        panel.directoryURL = FileManager.default.fileExists(atPath: windowsUser.path) ? windowsUser : bottle.driveC
+        let backups = SaveBackups(root: paths.saveBackups)
+        let usersInBottle = UserFolders.userDirectories(driveC: bottle.driveC)
+        panel.directoryURL = usersInBottle.lazy.flatMap { user in
+            EnvironmentSaves.folders.map { user.appending(path: $0, directoryHint: .isDirectory) }
+        }.first { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true } ?? bottle.driveC
+        if FileManager.default.fileExists(atPath: backups.manualFolder.path) {
+            let showCopies = NSButton(title: L("Show saved copies in Finder"), target: self, action: #selector(showManualSaveCopies))
+            showCopies.sizeToFit()
+            panel.accessoryView = showCopies
+            panel.isAccessoryViewDisclosed = true
+        }
         guard panel.runModal() == .OK, let source = panel.url,
               !runningSessions.contains(where: { $0.libraryID == item.id }) else { return }
 
@@ -2330,7 +2404,7 @@ final class AppState {
         let driveC = bottle.driveC.resolvingSymlinksInPath().standardizedFileURL.path
         let users = driveC + "/users"
         let isTooBroad = candidate == "/" || candidate == users || users.hasPrefix(candidate + "/")
-            || UserFolders.userDirectories(driveC: bottle.driveC).contains {
+            || usersInBottle.contains {
                 $0.resolvingSymlinksInPath().standardizedFileURL.path == candidate
             }
         guard !isTooBroad else {
@@ -2338,12 +2412,27 @@ final class AppState {
             return
         }
 
-        let backups = SaveBackups(root: paths.saveBackups)
         runBusy(String(format: L("Copying saves for %@"), item.title)) {
-            let copy = try await Task.detached {
-                try backups.copyGameSaves(from: source, title: item.title)
-            }.value
-            guard let copy else { throw HighballError.failed(L("The selected folder has no files to copy.")) }
+            let plan = try await Task.detached { try backups.prepareGameSaveCopy(from: source) }.value
+            let skipped = String(format: L("Links outside the selected folder or with a missing target will be skipped: %lld."), Int64(plan.skippedLinks))
+            guard !plan.isEmpty else {
+                let empty = L("The selected folder has no files to copy.")
+                throw HighballError.failed(plan.skippedLinks == 0 ? empty : empty + " " + skipped)
+            }
+            if plan.needsConfirmation {
+                let size = ByteCountFormatter.string(fromByteCount: plan.bytes, countStyle: .file)
+                let alert = NSAlert()
+                alert.messageText = String(format: L("Copy %@ from %@?"), size, source.lastPathComponent)
+                alert.informativeText = L("Saved copies stay on this Mac until you delete them in Finder.")
+                if plan.skippedLinks > 0 { alert.informativeText += " " + skipped }
+                alert.addButton(withTitle: L("Cancel"))
+                alert.addButton(withTitle: L("Copy saves"))
+                guard alert.runModal() == .alertSecondButtonReturn else { throw CancellationError() }
+            }
+            guard !self.runningSessions.contains(where: { $0.libraryID == item.id }) else { throw CancellationError() }
+            guard let copy = try await Task.detached(operation: {
+                try backups.copyGameSaves(plan, title: item.title)
+            }).value else { throw HighballError.failed(L("The selected folder has no files to copy.")) }
             self.appendLog("copied saves for \(item.title) to \(copy.path)")
             self.busyDoneOverride = DoneState(title: L("Save copy created"), ctaTitle: L("Show in Finder"), cta: {
                 NSWorkspace.shared.activateFileViewerSelecting([copy])
@@ -2418,7 +2507,7 @@ final class AppState {
         case .gog:
             folder = gogInstalled(item, in: bottle)?.folder
         case .pin:
-            folder = item.pinID.flatMap { id in bottle.settings.pins.first { $0.id == id } }.map { $0.executableURL(driveC: bottle.driveC).deletingLastPathComponent() }
+            folder = item.pinID.flatMap { id in bottle.settings.pins.first { $0.id == id } }.map { $0.installFolder(driveC: bottle.driveC) }
         case .battlenet:
             folder = battleNetGame(for: item, in: bottleName)?.folder
         }
@@ -2728,7 +2817,8 @@ final class AppState {
             while !Task.isCancelled {
                 guard let self else { return }
                 let bottles = await MainActor.run { [self] in self.bottles }
-                let running = Set(bottles.filter { WineRunner.steamIsRunning(inPrefix: $0.url) }.map(\.name))
+                let prefixes = WineRunner.runningSteamPrefixes(in: bottles.map(\.url))
+                let running = Set(bottles.filter { prefixes.contains($0.url) }.map(\.name))
                 await MainActor.run { [self] in if self.steamClients != running { self.steamClients = running } }
                 // A first start that deadlocked after its bootstrap (issue #9) is restarted once.
                 for bottle in bottles where running.contains(bottle.name) {
@@ -2805,10 +2895,60 @@ final class AppState {
     /// nothing here blocks the app while a game runs. Kept in the home as well (RunningGames), so
     /// `highball play --wait` returns when its game quits (highball#432).
     var runningSessions: [GameSession] = [] {
-        didSet {
-            let ids = runningSessions.compactMap(\.libraryID)
-            if ids != oldValue.compactMap(\.libraryID) { RunningGames.write(ids, paths: paths) }
+        didSet { writeRunningGames() }
+    }
+    /// Steam for Mac games started from Highball and running now, by library id, seen by their
+    /// process (watchMacSteamGame). Steam for Mac starts them, so there is no process of ours.
+    var macSteamRunning: Set<String> = [] {
+        didSet { writeRunningGames() }
+    }
+    /// Steam for Mac games Highball asked Steam to start whose process has not appeared yet.
+    var macSteamStarting: Set<String> = []
+
+    /// A Mac build Highball started, for the strip: starting (a Steam for Mac game Steam has not
+    /// started yet) or running, with a Quit for the running one. Windows builds have their
+    /// sessions; Mac builds had nothing on screen (highball#432).
+    struct MacRun: Identifiable, Equatable {
+        let id: String
+        let title: String
+        let started: Date?
+        let starting: Bool
+    }
+    var macRuns: [MacRun] {
+        let running = Set(macGameProcesses.keys).union(macSteamRunning)
+        return running.union(macSteamStarting).sorted().compactMap { id in
+            guard let item = libraryItems.first(where: { $0.id == id }) else { return nil }
+            return MacRun(id: id, title: displayTitle(item), started: macLaunchedAt[id], starting: !running.contains(id))
         }
+    }
+
+    /// Asks a running Mac build to quit as Command Q would: every app from its folder, and the
+    /// process Highball started. A game may ask to save first, which is its own business. A
+    /// process that is not an app gets a terminate instead.
+    func quitMacGame(_ run: MacRun) {
+        guard let item = libraryItems.first(where: { $0.id == run.id }) else { return }
+        let started = macGameProcesses[run.id].flatMap { $0.isRunning ? $0 : nil }
+        let folder = macFolder(for: item)
+        appendLog("\(run.title): asking the Mac version to quit")
+        Task { [weak self] in
+            var pids = Set(await Task.detached { folder.map(MacGameWatch.processes(runningFrom:)) ?? [] }.value)
+            if let started { pids.insert(started.processIdentifier) }
+            let apps = pids.compactMap(NSRunningApplication.init(processIdentifier:)).filter { $0.activationPolicy == .regular }
+            for app in apps { app.terminate() }
+            if apps.isEmpty, let started { started.terminate() }
+            if apps.isEmpty, started == nil { self?.appendLog("\(run.title): no app of its Mac version was found running") }
+        }
+    }
+    @ObservationIgnored private var runningGamesWritten: Set<String>?
+    /// What RunningGames holds for `highball play --wait`: the sessions in environments, the Mac
+    /// builds Highball started (Epic and GOG ones by their process, Steam for Mac ones by watching).
+    /// Before, only sessions counted, so a wait on a Mac game ended at --start-timeout
+    /// (highball#432, Terraforming Mars through Steam for Mac).
+    private func writeRunningGames() {
+        let ids = Set(runningSessions.compactMap(\.libraryID)).union(macGameProcesses.keys).union(macSteamRunning)
+        guard ids != runningGamesWritten else { return }
+        runningGamesWritten = ids
+        RunningGames.write(ids.sorted(), paths: paths)
     }
     /// The last session that ended, for the post-play prompt to come.
     var lastEndedSession: SessionRecord?
@@ -3018,7 +3158,7 @@ final class AppState {
         // A game may be running under Steam even when Highball did not start it (launched from
         // Steam's own window); killing the wineserver would take it down. Refuse then.
         guard !runner.steamGameIsRunning() else {
-            fail(HighballError.failed("A game is still running in this environment. Quit it first, then quit Steam."))
+            fail(HighballError.failed(L("A game is still running in this environment. Quit it first, then quit Steam.")))
             return
         }
         steamClients.remove(bottle.name)
@@ -3045,7 +3185,7 @@ final class AppState {
             return
         }
         guard !launchingPins.contains(pin.id) else {
-            fail(HighballError.failed("\(pin.name) is already starting or running. If its window never appeared, stop the environment's processes in Settings, then try again."))
+            fail(HighballError.failed(String(format: L("%@ is already starting or running. If its window never appeared, stop the environment's processes in Settings, then try again."), String(describing: pin.name))))
             return
         }
         // runBusy refuses a second operation silently; the pin must not be marked as launching then.
@@ -3061,7 +3201,7 @@ final class AppState {
         // page says, with the program's own winning (highball#486).
         let gameID = libraryItems.first(where: { $0.pinID == pin.id }).flatMap { gameDB.entry(for: $0)?.id }
         let gameEnvironment = pin.environment(withGame: bottle.settings.environment(forGame: gameID))
-        runBusy(steamFirstBoot ? L("Starting Steam for the first time — it downloads and unpacks its own client") : "Starting \(pin.name)",
+        runBusy(steamFirstBoot ? L("Starting Steam for the first time — it downloads and unpacks its own client") : String(format: L("Starting %@"), pin.name),
                 expected: steamFirstBoot ? L("usually 15–25 minutes; long quiet stretches are normal") : nil,
                 done: .handedOff,
                 stop: .killBottle(bottle, label: L("Stop")),
@@ -3135,7 +3275,7 @@ final class AppState {
                 // it to start.exe, which reports "File not found" within seconds. Another graphics
                 // mode cannot help, so say what is wrong instead of proposing one (highball#245).
                 guard PEExportName.isWindowsExecutable(at: pin.executableURL(driveC: bottle.driveC)) else {
-                    self.appendLog("\(pin.name) did not start: its file is not a Windows program (empty or cut short), so Wine could not run it. Install it again; for Steam, the Steam row offers the installer.")
+                    self.appendLog(String(format: L("%@ did not start: its file is not a Windows program (empty or cut short), so Wine could not run it. Install it again; for Steam, the Steam row offers the installer."), String(describing: pin.name)))
                     return
                 }
                 let current = pin.renderer ?? bottle.settings.renderer
@@ -3186,7 +3326,7 @@ final class AppState {
         runBusy(String(format: L("Removing engine %@"), id)) { [self] in
             let referenced = Set(try bottleStore.list().map(\.settings.engineID))
             guard !referenced.contains(id) else {
-                throw HighballError.failed("Engine \(id) is used by an environment again, so it stays.")
+                throw HighballError.failed(String(format: L("Engine %@ is used by an environment again, so it stays."), String(describing: id)))
             }
             let root = engine.root
             try await Task.detached { try FileManager.default.removeItem(at: root) }.value
@@ -3289,7 +3429,7 @@ final class AppState {
     func launchGame(_ game: SteamGame, in bottle: Bottle, renderer preferred: Renderer? = nil) {
         guard let engine = engine(for: bottle) else { return }
         if let running = session(forAppID: game.appid) {
-            fail(HighballError.failed("\(running.title) is already running."))
+            fail(HighballError.failed(String(format: L("%@ is already running."), String(describing: running.title))))
             return
         }
         let steam = bottle.driveC.appending(path: "Program Files (x86)/Steam/steam.exe")
@@ -3308,7 +3448,7 @@ final class AppState {
         // The busy sheet covers the start only: Steam's client outlives the game and its launch
         // call says nothing about it, so the game's own processes decide when "starting" ends
         // and a session begins, and the app is free while the game runs (UX plan 0.6).
-        runBusy("Starting \(game.name)", expected: L("a cold Steam client can take a couple of minutes"),
+        runBusy(String(format: L("Starting %@"), game.name), expected: L("a cold Steam client can take a couple of minutes"),
                 done: .handedOff,
                 stop: .killBottle(bottle, label: L("Stop"))) { [self] in
             let runner = WineRunner(paths: paths, engine: engine, bottle: bottle)
@@ -3343,6 +3483,13 @@ final class AppState {
                 }
             }
             let note = headerNote, servedRenderer = served
+            // What the wait looks for, in Details: a launch that never saw a running game, cured
+            // by reopening Highball, left nothing to tell which folder name it watched (highball#629).
+            await MainActor.run {
+                self.appendLog(game.installdir.isEmpty
+                    ? "\(game.name): Steam's record of it names no install folder, so its process can't be recognized"
+                    : "\(game.name): waiting for a process running from steamapps/common/\(game.installdir)")
+            }
             let box = LaunchOutcome()
             let log = logLine(box)
             watchedLaunch(box) {
@@ -3375,18 +3522,18 @@ final class AppState {
     func launchBattleNetGame(_ game: BattleNetGame, item: LibraryItem, in bottle: Bottle, renderer: Renderer? = nil) {
         guard let engine = engine(for: bottle) else { return }
         if runningSessions.contains(where: { $0.libraryID == item.id && $0.bottleName == bottle.name }) {
-            fail(HighballError.failed("\(game.title) is already running."))
+            fail(HighballError.failed(String(format: L("%@ is already running."), String(describing: game.title))))
             return
         }
         guard let start = BattleNetLibrary.launch(game, client: BattleNetLibrary.client(in: bottle)) else {
-            fail(HighballError.failed("\(game.title) has no Battle.net launcher in its folder and Battle.net is not installed in \(bottle.name). Install Battle.net there, or open the game from Battle.net."))
+            fail(HighballError.failed(String(format: L("%@ has no Battle.net launcher in its folder and Battle.net is not installed in %@. Install Battle.net there, or open the game from Battle.net."), String(describing: game.title), String(describing: bottle.name))))
             return
         }
         let entry = gameDB.entry(for: item)
         // The variables this game's recipe scoped to it (highball#198), as for the other stores.
         let gameEnvironment = bottle.settings.environment(forGame: entry?.id)
         let marks = BattleNetLibrary.sessionMarkers(for: game)
-        runBusy("Starting \(game.title)",
+        runBusy(String(format: L("Starting %@"), game.title),
                 expected: start.throughClient ? L("Battle.net opens, then press Play there") : L("a cold Battle.net can take a couple of minutes"),
                 done: .handedOff,
                 stop: .killBottle(bottle, label: L("Stop"))) { [self] in
@@ -3485,7 +3632,7 @@ final class AppState {
             }
             if await started() { box.handedOff = true; return true }
             if let timeout, waited >= timeout {
-                throw HighballError.failed("\(program) never started: no process of its own appeared in six minutes. Its log is in Details.")
+                throw HighballError.failed(String(format: L("%@ never started: no process of its own appeared in six minutes. Its log is in Details."), String(describing: program)))
             }
             try await Task.sleep(for: .seconds(2)); waited += 2
         }
@@ -3538,7 +3685,7 @@ final class AppState {
     /// settings are untouched; accepted licences carry over as they do for an update.
     func reinstallEngine(_ id: String) {
         guard let manifest = manifestForReinstall(id) else {
-            fail(HighballError.failed("Highball cannot tell what engine \(id) was made of: its manifest is gone too. Quit Highball, move the engines folder inside ~/Library/Application Support/Highball to the Trash, then open Highball again and it installs its engine fresh.")); return
+            fail(HighballError.failed(String(format: L("Highball cannot tell what engine %@ was made of: its manifest is gone too. Quit Highball, move the engines folder inside ~/Library/Application Support/Highball to the Trash, then open Highball again and it installs its engine fresh."), String(describing: id)))); return
         }
         let accepted = Set(engines.flatMap { $0.manifest.acceptedLicenses ?? [] })
         runBusy(String(format: L("Installing engine %@ again"), id), expected: L("usually a few minutes"),
@@ -3589,7 +3736,12 @@ final class AppState {
 
     func epicRefresh() {
         epicSignedIn = epicStore.isAuthenticated
-        guard epicSignedIn else { epicOwned = []; epicInstalls = [:]; epicMacInstalls = [:]; epicInstallRecords = [:]; epicMacArch = [:]; return }
+        guard epicSignedIn else {
+            epicOwned = []; epicInstalls = [:]; epicMacInstalls = [:]; epicInstallRecords = [:]; epicMacArch = [:]
+            epicLibraryLoaded = true
+            return
+        }
+        if !epicOwned.isEmpty { epicLibraryLoaded = true }
         guard !epicFetchInFlight else { return }
         epicFetchInFlight = true
         epicLoading = epicOwned.isEmpty
@@ -3605,6 +3757,7 @@ final class AppState {
                 if let installed, let archs { _ = self.applyEpicInstalls(installed, archs: archs) }
                 self.epicLoading = false
                 self.epicFetchInFlight = false
+                self.epicLibraryLoaded = true
                 self.rebuildLibrary()   // Epic results arrive after refresh(); fold them in
                 if owned != nil { self.saveLibraryCache() }
                 self.offerKeptEpicSaves()
@@ -3623,6 +3776,42 @@ final class AppState {
     /// environment's engine and settings while its other games stay put (highball#566: a player
     /// testing one game on Wine 11 had to edit Legendary's files by hand). The game's home is its
     /// folder, so moving the folder is the whole move.
+    /// The program a library item stands for, read off its environment's saved list.
+    func pin(for item: LibraryItem) -> Pin? {
+        guard item.source == .pin, let id = item.pinID else { return nil }
+        return bottles.first { $0.name == item.bottleName }?.settings.pins.first { $0.id == id }
+    }
+
+    /// A program added by hand that lives outside its environment moves to another one: its entry
+    /// leaves this environment's list for the other's under the same uuid, so its name, cover and
+    /// hidden mark follow (PinID), and LibraryStore.rekey takes its last play, mode, arguments and
+    /// display along. It then plays with that environment's engine and settings. Moving meant
+    /// editing both bottle.json files by hand (highball#753).
+    func moveProgram(_ item: LibraryItem, to dest: Bottle) {
+        guard let pin = pin(for: item), pin.isOutsideEnvironment,
+              var source = bottles.first(where: { $0.name == item.bottleName }),
+              var target = bottles.first(where: { $0.name == dest.name }), target.name != source.name else { return }
+        if runningSessions.contains(where: { $0.libraryID == item.id }) {
+            fail(HighballError.failed(String(format: L("%@ is running. Quit it first, then move it."), item.title)))
+            return
+        }
+        target.settings.pins.removeAll { $0.id == pin.id }
+        target.settings.pins.append(pin)
+        source.settings.pins.removeAll { $0.id == pin.id }
+        do {
+            try bottleStore.update(target)
+            try bottleStore.update(source)
+        } catch { fail(error, bottle: source); refresh(); return }
+        let store = libraryStore
+        store.rekey(from: item.id, to: "pin:\(target.name):\(pin.id.uuidString)", bottle: target.name)
+        libraryPlays = store.load()
+        libraryOverrides = store.rendererOverrides()
+        libraryLaunchArgs = store.launchArguments()
+        libraryDisplays = store.displayChoices()
+        appendLog("moved the program \(pin.name) from '\(source.name)' to '\(target.name)'")
+        refresh()
+    }
+
     func moveEpicGame(_ item: LibraryItem, to dest: Bottle) {
         guard let appName = item.epicAppName, let path = epicInstalls[appName] else { return }
         if runningSessions.contains(where: { $0.libraryID == item.id }) {
@@ -3669,7 +3858,7 @@ final class AppState {
     @ObservationIgnored private var epicInstallControl: LegendaryControl?
 
     func epicInstall(_ game: EpicStore.Game, in bottle: Bottle) {
-        epicDownload(title: "Installing \(game.app_title)", history: (game.app_name, bottle.driveC)) { store, control, onLine in
+        epicDownload(title: String(format: L("Installing %@"), game.app_title), history: (game.app_name, bottle.driveC)) { store, control, onLine in
             try store.install(game.app_name, into: bottle, control: control, onLine: onLine)
         }
     }
@@ -3781,7 +3970,7 @@ final class AppState {
             fail(HighballError.failed(L("Make an environment first: the Windows version installs into one.")))
             return
         }
-        epicDownload(title: "Installing \(game.app_title)", history: (app, bottle.driveC),
+        epicDownload(title: String(format: L("Installing %@"), game.app_title), history: (app, bottle.driveC),
                      wrap: epicBuildSwitch(item, app: app, oldPath: epicMacInstalls[app], oldPlatform: "Mac", hasNewBuild: { true })) { store, control, onLine in
             try store.install(app, into: bottle, control: control, onLine: onLine)
         }
@@ -3945,17 +4134,34 @@ final class AppState {
     /// Play meanwhile finds Highball busy and starts nothing, where it used to start a second
     /// copy. A failure reaches the alert, not only the log. The game runs until nothing runs from
     /// its folder (watchEpicMacGame), a launcher's hand-over included.
-    func epicPlayMac(_ item: LibraryItem) {
+    func epicPlayMac(_ item: LibraryItem, updateAction: EpicLaunchUpdateAction = .check) {
         guard let app = item.epicAppName else { return }
         if macGameProcesses[item.id] != nil {
-            fail(HighballError.failed("\(item.title) is already running."))
+            fail(HighballError.failed(String(format: L("%@ is already running."), String(describing: item.title))))
             return
         }
         let store = epicStore
-        runBusy(String(format: L("Starting %@"), item.title), done: .handedOff) { [self] in
+        let game = epicOwned.first { $0.app_name == app }
+        runBusy(String(format: L("Starting %@"), item.title), done: .handedOff, stop: .cancelTask(label: L("Stop"))) { [self] in
+            let installFolder = try await Task.detached { try store.macInstallForLaunch(app) }.value
+            if let installFolder {
+                guard try await epicPrepareToPlay(app, title: item.title, install: installFolder, platform: "Mac", driveC: nil,
+                                                 action: updateAction, resume: { [weak self] in self?.epicPlayMac(item, updateAction: $0) }) else { return }
+            }
+            let offline = epicConnectivity.isOffline
+            // Saves come down from Epic's cloud first, as for the Windows build (epicPlay), and go
+            // back up once the game has ended, only when this check left both sides safe to.
+            var uploadAfter = false
+            if let game, let installFolder, !offline, epicSignedIn, !epicCloudSavesOff.contains(app),
+               await Task.detached(operation: { EpicSaves(store: store).supportsCloudSaves(app, mac: true) }).value {
+                stage = L("Bringing your saves down from Epic")
+                uploadAfter = try await epicSync(game, install: installFolder, in: nil, direction: .download, beforePlay: true)
+            }
+            try Task.checkCancellation()
             macLaunchedAt[item.id] = Date()
             appendLog("\(item.title): opening the Mac version")
-            let info = try await Task.detached { try store.launchInfo(app) }.value
+            // A fresh single-use token, after the sync (which may wait on a question).
+            let info = try await Task.detached { try store.macLaunchInfo(app, offline: offline) }.value
             try Task.checkCancellation()
             let p = Process()
             p.executableURL = info.executable
@@ -3967,11 +4173,14 @@ final class AppState {
             }
             macGameProcesses[item.id] = p
             recordPlay(item)
-            // The install's folder, else the app legendary's launch runs from.
-            let folder = epicMacInstalls[app].map { URL(fileURLWithPath: $0, isDirectory: true) }
+            // Without a recorded folder, watch the app Legendary actually launches.
+            let folder = installFolder
                 ?? sequence(first: info.executable, next: { $0.pathComponents.count > 1 ? $0.deletingLastPathComponent() : nil })
                     .first { $0.pathExtension == "app" }
-            watchEpicMacGame(p, item: item, folder: folder)
+            watchEpicMacGame(p, item: item, folder: folder) { [weak self] in
+                guard uploadAfter, let game, let installFolder else { return }
+                _ = try? await self?.epicSync(game, install: installFolder, in: nil, direction: .upload, beforePlay: false)
+            }
         }
     }
 
@@ -3980,13 +4189,15 @@ final class AppState {
     /// macGameProcesses, which keeps a second Play from starting another copy, stays until
     /// nothing runs from the game's folder (MacGameWatch). Never the Mac games folder itself,
     /// which holds every other game.
-    private func watchEpicMacGame(_ process: Process, item: LibraryItem, folder: URL?) {
+    private func watchEpicMacGame(_ process: Process, item: LibraryItem, folder: URL?,
+                                  then afterward: @escaping @MainActor () async -> Void) {
         let watched = folder.flatMap { $0.standardizedFileURL.path == GOGStore.macGamesDir.standardizedFileURL.path ? nil : $0 }
         Task.detached { [weak self] in
             if await Self.macGameEnd(of: process, watching: watched) {
                 await self?.appendLog("\(item.title): the Mac version handed over to another app, which has now quit too")
             }
             await self?.epicMacGameEnded(item)
+            await afterward()   // the saves going back up
         }
     }
 
@@ -4249,7 +4460,102 @@ final class AppState {
 
     /// Quitting the app stops an Epic download the way Stop does, so it never runs on alone,
     /// holding legendary's install lock with nothing on screen to stop it (highball#323).
-    func stopEpicInstall() { epicInstallControl?.stop() }
+    func stopEpicInstall() { epicInstallControl?.stop(); epicUpdateCheckControl?.stop() }
+
+    @ObservationIgnored private let epicConnectivity = EpicConnectivity()
+    @ObservationIgnored private var epicUpdateCheckControl: LegendaryControl?
+    @ObservationIgnored private var epicUpdateCheckSkipped = false
+    var canSkipEpicUpdateCheck = false
+
+    func skipEpicUpdateCheck() {
+        guard canSkipEpicUpdateCheck else { return }
+        epicUpdateCheckSkipped = true
+        canSkipEpicUpdateCheck = false
+        epicUpdateCheckControl?.stop()
+    }
+
+    enum EpicLaunchUpdateAction: Equatable { case check, update, playInstalled }
+
+    struct EpicUpdatePrompt {
+        let title: String
+        let status: EpicUpdateStatus
+        let resume: (EpicLaunchUpdateAction) -> Void
+    }
+    var pendingEpicUpdate: EpicUpdatePrompt?
+
+    func resolveEpicUpdate(_ action: EpicLaunchUpdateAction) {
+        let prompt = pendingEpicUpdate
+        pendingEpicUpdate = nil
+        prompt?.resume(action)
+    }
+
+    /// Both Epic builds check before save sync and authentication. A choice resumes the same
+    /// game and environment; choosing the installed version deliberately skips the check.
+    private func epicPrepareToPlay(_ app: String, title: String, install: URL, platform: String, driveC: URL?,
+                                   action: EpicLaunchUpdateAction,
+                                   resume: @escaping (EpicLaunchUpdateAction) -> Void) async throws -> Bool {
+        let store = epicStore
+        busyStop = .cancelTask(label: L("Stop"))
+        if action == .playInstalled {
+            guard store.canPlayInstalled(app, install: install, platform: platform) else {
+                throw HighballError.failed(L("This Epic installation needs an update or repair before it can start."))
+            }
+            return true
+        }
+        if action == .check {
+            let canPlay = store.canPlayInstalled(app, install: install, platform: platform)
+            if epicConnectivity.isOffline {
+                if canPlay {
+                    appendLog("\(title): offline, skipping the update check and cloud saves")
+                    return true
+                }
+                pendingEpicUpdate = EpicUpdatePrompt(title: title, status: .unavailable(L("This Mac is offline. Connect to finish repairing this installation."), canPlayInstalled: false), resume: resume)
+                return false
+            }
+            stage = L("Checking Epic for game updates")
+            let control = LegendaryControl(grace: 0.25)
+            epicUpdateCheckControl = control
+            epicUpdateCheckSkipped = false
+            canSkipEpicUpdateCheck = canPlay
+            defer { epicUpdateCheckControl = nil; canSkipEpicUpdateCheck = false }
+            let result = await withTaskCancellationHandler {
+                await Task.detached { store.checkForUpdate(app, install: install, platform: platform, control: control) }.value
+            } onCancel: { control.stop() }
+            try checkStopped()
+            if epicUpdateCheckSkipped {
+                guard store.canPlayInstalled(app, install: install, platform: platform) else {
+                    throw HighballError.failed(L("This Epic installation needs an update or repair before it can start."))
+                }
+                appendLog("\(title): update check skipped by the player")
+                return true
+            }
+            if result == .current { return true }
+            if case let .unavailable(why, _) = result { appendLog("\(title): update check failed (\(why))") }
+            pendingEpicUpdate = EpicUpdatePrompt(title: title, status: result, resume: resume)
+            return false
+        }
+        stage = String(format: L("Updating %@"), title)
+        let control = LegendaryControl()
+        epicInstallControl = control
+        epicDownloadTotal = nil
+        let start = Date()
+        var finished = false
+        defer {
+            if let driveC { EpicSaves.recordInstall(app: app, driveC: driveC, start: start, end: Date(), finished: finished) }
+            epicInstallControl = nil
+            busyProgress = nil; transferRate = nil; transferSamples = []
+        }
+        try await withTaskCancellationHandler {
+            try await Task.detached {
+                try store.updateForLaunch(app, install: install, platform: platform, control: control) { [self] line in
+                    Task { @MainActor in self.appendLog(line); self.reportEpicDownload(line) }
+                }
+            }.value
+        } onCancel: { control.stop() }
+        finished = true
+        try checkStopped()
+        return true
+    }
 
     // renderer nil = the bottle's own renderer (the old hardcoded .dxvk default ignored it).
     /// `throughEpicLauncherStandIn`: a Rockstar game bought on Epic (its recipe requires the
@@ -4258,21 +4564,29 @@ final class AppState {
     /// process of that name exists (highball#93). The stand-in ships in the app bundle, built
     /// from spike/epic-stub; it starts the real executable with Legendary's arguments and lives
     /// as long as the game.
-    func epicPlay(_ game: EpicStore.Game, in bottle: Bottle, renderer: Renderer? = nil, throughEpicLauncherStandIn: Bool = false) {
+    func epicPlay(_ game: EpicStore.Game, in bottle: Bottle, renderer: Renderer? = nil, throughEpicLauncherStandIn: Bool = false,
+                  updateAction: EpicLaunchUpdateAction = .check) {
         guard let engine = engine(for: bottle) else { return }
         if runningSessions.contains(where: { $0.title == game.app_title && $0.bottleName == bottle.name }) {
-            fail(HighballError.failed("\(game.app_title) is already running."))
+            fail(HighballError.failed(String(format: L("%@ is already running."), String(describing: game.app_title))))
             return
         }
         let folder = epicInstalls[game.app_name].map { URL(fileURLWithPath: $0, isDirectory: true) }
-        runBusy("Starting \(game.app_title)", done: .handedOff, stop: .killBottle(bottle, label: L("Stop"))) { [self] in
+        runBusy(String(format: L("Starting %@"), game.app_title), done: .handedOff, stop: .killBottle(bottle, label: L("Stop"))) { [self] in
             let store = epicStore, app = game.app_name
+            guard let folder else { throw HighballError.failed(L("This Epic game is no longer installed. Refresh the library and try again.")) }
+            guard try await epicPrepareToPlay(app, title: game.app_title, install: folder, platform: "Windows", driveC: bottle.driveC,
+                                             action: updateAction, resume: { [weak self] in
+                self?.epicPlay(game, in: bottle, renderer: renderer, throughEpicLauncherStandIn: throughEpicLauncherStandIn, updateAction: $0)
+            }) else { return }
+            busyStop = .killBottle(bottle, label: L("Stop"))
+            let offline = epicConnectivity.isOffline
             await removeMacMetadataFiles(from: folder, of: game.app_title)
             // Saves come down from Epic's cloud first, where the game keeps them there and the
             // player hasn't turned it off (EpicSaves). They go back up after the game only when
             // this check left the two sides safe to upload over.
             var uploadAfter = false
-            if epicSignedIn, !epicCloudSavesOff.contains(app), let folder,
+            if !offline, epicSignedIn, !epicCloudSavesOff.contains(app),
                await Task.detached(operation: { EpicSaves(store: store).supportsCloudSaves(app) }).value {
                 stage = L("Bringing your saves down from Epic")
                 uploadAfter = try await epicSync(game, install: folder, in: bottle, direction: .download, beforePlay: true)
@@ -4280,7 +4594,7 @@ final class AppState {
             try Task.checkCancellation()
             // A fresh single-use token, fetched off the main thread after the sync (which may
             // wait on a question) and right before launch.
-            let info = try await Task.detached { try store.launchInfo(app) }.value
+            let info = try await Task.detached { try store.launchInfo(app, offline: offline) }.value
             let runner = WineRunner(paths: paths, engine: engine, bottle: bottle)
             let box = LaunchOutcome()
             let log = logLine(box)
@@ -4322,7 +4636,7 @@ final class AppState {
             let session = GameSession(title: game.app_title, bottleName: bottle.name, appid: nil, markers: markers,
                                       renderer: (renderer ?? bottle.settings.renderer).rawValue, libraryID: "epic:\(game.app_name)",
                                       startNotice: row?.startNotice, startNoticeMinutes: row?.startNoticeMinutes)
-            if uploadAfter, let folder {
+            if uploadAfter {
                 epicSessionEnds[session.id] = { [weak self] in
                     Task { @MainActor in _ = try? await self?.epicSync(game, install: folder, in: bottle, direction: .upload, beforePlay: false) }
                 }
@@ -4442,6 +4756,7 @@ final class AppState {
         gogAccountName = gogSignedIn ? gogStore.username : nil
         gogSettings = GOGSettings.load(gogStore)
         refreshGOGInstalls()
+        if !gogSignedIn || !gogGames.isEmpty { gogLibraryLoaded = true }
         guard !gogFetchInFlight else { return }
         gogFetchInFlight = true
         gogLoading = gogSignedIn && gogGames.isEmpty
@@ -4465,6 +4780,7 @@ final class AppState {
                 guard let self else { return }
                 self.gogFetchInFlight = false
                 self.gogLoading = false
+                self.gogLibraryLoaded = true
                 guard found != self.gogGames else { return }
                 self.gogGames = found
                 self.rebuildLibrary()
@@ -4502,7 +4818,9 @@ final class AppState {
         let mac = await Task.detached { Dictionary(GOGStore.macInstalledGames().map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }) }.value
         // Scans overlap (the install watcher fires many times during a download): an older one
         // landing last must not bring back a game moved to the Trash since.
-        guard generation == macScanGeneration, mac != gogMacInstalled else { return mac }
+        guard generation == macScanGeneration else { return mac }
+        gogMacLibraryLoaded = true
+        guard mac != gogMacInstalled else { return mac }
         gogMacInstalled = mac
         rebuildLibrary()
         return mac
@@ -4689,7 +5007,9 @@ final class AppState {
 
     /// Mac builds running now, by library id: their process, for the achievement card's
     /// placement and so Play cannot start a second copy.
-    var macGameProcesses: [String: Process] = [:]
+    var macGameProcesses: [String: Process] = [:] {
+        didSet { writeRunningGames() }
+    }
 
     /// Whether a game runs now, either build: changing or removing a build then would pull its
     /// files from under it.
@@ -4723,7 +5043,7 @@ final class AppState {
         }
         // The entry stays until the game has ended (watchMacGame), a launcher's hand-over included.
         if macGameProcesses[item.id] != nil {
-            fail(HighballError.failed("\(item.title) is already running."))
+            fail(HighballError.failed(String(format: L("%@ is already running."), String(describing: item.title))))
             return
         }
         // Nor beside the Windows build's session: one build at a time.
@@ -5013,15 +5333,15 @@ final class AppState {
     func gogPlay(_ item: LibraryItem, in bottle: Bottle, renderer: Renderer? = nil, as pin: LibraryIndex.CoveredPin? = nil,
                  retryingWithoutComet: Bool = false) {
         guard let engine = engine(for: bottle), let game = gogInstalled(item, in: bottle) else {
-            fail(HighballError.failed("\(item.title) is not installed in \(bottle.name)."))
+            fail(HighballError.failed(String(format: L("%@ is not installed in %@."), String(describing: item.title), String(describing: bottle.name))))
             return
         }
         if runningSessions.contains(where: { $0.libraryID == item.id && $0.bottleName == bottle.name }) {
-            fail(HighballError.failed("\(item.title) is already running."))
+            fail(HighballError.failed(String(format: L("%@ is already running."), String(describing: item.title))))
             return
         }
         guard let task = pin?.task ?? game.launchTask(choice: gogSettings.launchChoice[game.id]), let launch = GOGStore.launch(task, in: game) else {
-            fail(HighballError.failed("\(item.title)'s GOG files name no program to run. Show the game's folder and add its .exe as a program instead."))
+            fail(HighballError.failed(String(format: L("%@'s GOG files name no program to run. Show the game's folder and add its .exe as a program instead."), String(describing: item.title))))
             return
         }
         let store = gogStore
@@ -5363,7 +5683,8 @@ final class AppState {
             let known = epicInstallRecords[app], store = epicStore
             return await Task.detached {
                 guard let record = known ?? (try? store.installedGames())?.first(where: { $0.app_name == app }) else { return InstalledSizes() }
-                let size = record.install_size ?? record.install_path.flatMap { DiskUsage.bytes(at: URL(fileURLWithPath: $0)) }
+                let size = store.fullInstalledSize(app)
+                    ?? record.install_path.flatMap { DiskUsage.bytes(at: URL(fileURLWithPath: $0)) } ?? record.install_size
                 return InstalledSizes(game: record.isMac ? nil : size, macGame: record.isMac ? size : nil,
                                       saves: record.save_path.flatMap { DiskUsage.bytes(at: URL(fileURLWithPath: $0)) })
             }.value
@@ -5670,7 +5991,7 @@ final class AppState {
         if let retinaAt100 { copy.settings.retinaAt100 = retinaAt100 }
         update(copy)
         let retina = copy.settings.retinaAt100
-        runBusy("Applying display scaling", showLogSheet: false) { [self] in
+        runBusy(L("Applying display scaling"), showLogSheet: false) { [self] in
             try await WineRunner(paths: paths, engine: engine, bottle: copy).setDpi(logPixels: scale, retinaAt100: retina)
         }
     }
@@ -5683,8 +6004,7 @@ final class AppState {
     /// True while any Wine process from any bottle is alive. Every Wine process (wineserver,
     /// preloaders, services) runs from the engines directory, so its path in `ps` is the marker.
     func wineProcessesRunning() -> Bool {
-        guard let ps = try? Shell.capture("/bin/ps", ["axww"]) else { return false }
-        return ps.contains(paths.engines.path)
+        SessionWatch.currentProcessList().contains(paths.engines.path)
     }
 
     /// Stop every bottle's wineserver (and with it all Windows processes).
@@ -5700,7 +6020,7 @@ final class AppState {
                           Bundle.main.url(forResource: "d3dmetal-license", withExtension: "txt")].compactMap({ $0 }) {
             if let text = try? String(contentsOf: candidate, encoding: .utf8) { gptkLicenseText = text; return }
         }
-        gptkLicenseText = "License text unavailable locally. Read it at github.com/Gcenx/game-porting-toolkit (License.pdf) before accepting."
+        gptkLicenseText = L("License text unavailable locally. Read it at github.com/Gcenx/game-porting-toolkit (License.pdf) before accepting.")
     }
 
     // MARK: Resource lookup (repo checkout or app bundle)

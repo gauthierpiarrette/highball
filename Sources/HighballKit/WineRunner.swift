@@ -107,7 +107,7 @@ public struct WineRunner: Sendable {
     /// GitHub issue, and a bottle's env can hold personal paths or tokens. Without it a report
     /// cannot separate "the config was never delivered" from "the config was delivered and did
     /// not help", which is exactly where issue #21 stalled for two rounds.
-    static let headerSwitchPrefixes = ["DXMT_", "D3DM_", "SDL_", "MVK_", "HB_", "WINE_NO_DELAYED_FORK"]
+    static let headerSwitchPrefixes = ["DXMT_", "D3DM_", "SDL_", "MVK_", "HB_", "FEX_", "WINE_NO_DELAYED_FORK"]
     static let headerSwitchNames: Set<String> = ["GALLIUM_DRIVER", "LIBGL_ALWAYS_SOFTWARE", "MESA_LOADER_DRIVER_OVERRIDE"]
 
     /// The header lines for those switches, in name order, short values only.
@@ -174,6 +174,7 @@ public struct WineRunner: Sendable {
         headerNote: String? = nil,
         onOutput: (@Sendable (String) -> Void)? = nil
     ) async throws -> LaunchResult {
+        await PrefixStops.waitUntilStopped(bottle.url)
         try paths.ensure()
         // A boot that died halfway would leave the bottle's real .NET shim set aside (see
         // setAsideForeignMscoree); put it back before anything runs in this prefix. The boot
@@ -222,7 +223,14 @@ public struct WineRunner: Sendable {
         let inherited = ProcessInfo.processInfo.environment.filter {
             !$0.key.hasPrefix("LSFGM_") && $0.key != "DISABLE_LSFGM"
         }
-        process.environment = inherited.merging(env) { $1 }
+        var processEnvironment = inherited.merging(env) { $1 }
+        processEnvironment[SteamRestart.customEnvironmentKeysMarker] = nil
+        if let program = args.first, program.lowercased() == "steam.exe" || Self.isSteamExecutable(program) {
+            processEnvironment[SteamRestart.customEnvironmentKeysMarker] = SteamRestart.encodeCustomEnvironmentKeys(
+                bottle.settings.customEnvironmentKeys + Array(extraEnvironment.keys), in: env
+            )
+        }
+        process.environment = processEnvironment
         // drive_c only exists after the first wineboot — fall back to the bottle root on fresh prefixes.
         process.currentDirectoryURL = workingDirectory
             ?? (FileManager.default.fileExists(atPath: bottle.driveC.path) ? bottle.driveC : bottle.url)
@@ -329,12 +337,14 @@ public struct WineRunner: Sendable {
     /// a link the Mac does not see), while `executable` still names the log and the checks.
     @discardableResult
     public func start(_ executable: URL, arguments: [String] = [], renderer: Renderer? = nil, extraEnvironment: [String: String] = [:], workingDirectory: URL? = nil, headerNote: String? = nil, program: String? = nil, onOutput: (@Sendable (String) -> Void)? = nil) async throws -> LaunchResult {
+        // A stop still running in this prefix would end this launch with it (see PrefixStops).
+        await PrefixStops.waitUntilStopped(bottle.url)
         // First, while no server holds the hive: the syncs below start the environment's server.
         let linkedSteamView = (try? SteamRegistryView.repair(prefix: bottle.url)) == true
         let prefixVersion = Self.prefixWindowsVersion(prefix: bottle.url)
         await syncMacFontSubstitutes()
         await syncDllOverridesRegistry()
-        await syncEngineAppDefaults()
+        await syncEngineAppDefaults(renderer: renderer ?? bottle.settings.renderer)
         await syncKeyboardRegistry()
         var note = headerNote
         if linkedSteamView {
@@ -579,6 +589,8 @@ public struct WineRunner: Sendable {
     }
 
     public func kill() throws -> [pid_t] {
+        PrefixStops.begin(bottle.url)
+        defer { PrefixStops.end(bottle.url) }
         let env = try bottle.environment(engine: engine, renderer: .wined3d)
         // `-k` fails when no server holds the lock, which is exactly the crashed-server case
         // the reaper below exists for, so its failure must not end the stop early.
@@ -702,10 +714,17 @@ public struct WineRunner: Sendable {
     /// an engine change or a manifest update rewrites. Values an earlier engine wrote are left in
     /// place: they name that engine's own switches (patch 0006's CommandLineAppend), which other
     /// trees ignore. On failure the marker stays stale so the next launch retries.
-    public func syncEngineAppDefaults() async {
-        let defaults = engine.manifest.appDefaults ?? [:]
+    /// The values are the ones for the launch's mode (EngineManifest.appDefaults(for:)), so the
+    /// marker changes with the mode, and a value another mode sets is removed when this one doesn't.
+    public func syncEngineAppDefaults(renderer: Renderer) async {
+        let defaults = engine.manifest.appDefaults(for: renderer)
         let wanted = Self.appDefaultsMarker(engineID: engine.id, defaults: defaults)
         guard wanted != (bottle.settings.engineAppDefaultsSynced ?? "") else { return }
+        for (exe, values) in (engine.manifest.rendererAppDefaults ?? [:]).values.flatMap({ $0 }) {
+            for name in values.keys where defaults[exe]?[name] == nil {
+                _ = try? await run(["reg", "delete", #"HKCU\Software\Wine\AppDefaults\"# + exe, "/v", name, "/f"], renderer: .wined3d, label: "reg")
+            }
+        }
         var allAdded = true
         for exe in defaults.keys.sorted() {
             for name in defaults[exe]!.keys.sorted() {

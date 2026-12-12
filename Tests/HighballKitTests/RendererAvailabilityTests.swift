@@ -6,7 +6,7 @@ import XCTest
 /// installed?)", the message was wrong, and nothing offered a way out short of a new bottle.
 /// A renderer the engine cannot run must be reported for what it is, a bottle-level setting
 /// must degrade to a mode that runs, and a recipe must not install such a setting.
-final class RendererAvailabilityTests: XCTestCase {
+final class RendererAvailabilityTests: EnglishCopyTestCase {
     private var root: URL!
 
     override func setUpWithError() throws {
@@ -53,6 +53,23 @@ final class RendererAvailabilityTests: XCTestCase {
         XCTAssertEqual(Renderer.defaultMode(for: try engine(ships: ["dxvk", "vkd3d"], accepted: false)), .dxvk,
                        "no DXMT (the arm64 line): DXVK, not a DXMT setting that degrades at every launch")
         XCTAssertEqual(Renderer.defaultMode(for: try engine(ships: [], accepted: false)), .wined3d)
+    }
+
+    /// DXMT's built-in shaders need macOS 15 (highball#584: Palia drew only its cursor on macOS 14.8
+    /// on an M2 Pro). Below it DXMT is unavailable, so nothing picks it on its own.
+    func testDXMTNeedsMacOS15() throws {
+        let e = try engine(accepted: false)
+        XCTAssertEqual(Renderer.dxmt.availability(in: e, macOSMajor: 14), .needsMacOS(15))
+        XCTAssertEqual(Renderer.dxmt.availability(in: e, macOSMajor: 15), .available)
+        XCTAssertEqual(Renderer.dxvk.availability(in: e, macOSMajor: 14), .available, "DXVK has no such floor")
+        XCTAssertEqual(Renderer.defaultMode(for: e, macOSMajor: 14), .dxvk, "a new environment on macOS 14 starts on DXVK")
+        XCTAssertEqual(Renderer.defaultMode(for: e, macOSMajor: 27), .dxmt)
+        XCTAssertEqual(Renderer.fallback(for: .dxmt, in: e, macOSMajor: 14), .dxvk)
+        let why = try XCTUnwrap(Renderer.dxmt.unavailableReason(in: e, macOSMajor: 14))
+        XCTAssertTrue(why.contains("macOS 15"), why)
+        XCTAssertNil(Renderer.dxmt.unavailableReason(in: e, macOSMajor: 26))
+        // An engine without DXMT says so, whatever the macOS.
+        XCTAssertEqual(Renderer.dxmt.availability(in: try engine(ships: ["dxvk"], accepted: false), macOSMajor: 14), .notShipped)
     }
 
     // MARK: Direct3D 12-only programs (highball#139)
@@ -175,6 +192,19 @@ final class RendererAvailabilityTests: XCTestCase {
         var stale = bottle(renderer: .dxmt)
         stale.settings.environment = ["ROSETTA_X87_PATH": "/somewhere/else"]
         XCTAssertNil(try stale.environment(engine: e)["ROSETTA_X87_PATH"], "only the switch sets it")
+    }
+
+    /// A recipe names a file of the environment's own engine with ${frameworks} or ${renderers}, as an engine
+    /// manifest's baseEnv does (Diablo II: Resurrected's CX_APPLEGPTK_LIBD3DSHARED_PATH, highball#371).
+    func testARecipeVariableCanNameAFileOfTheEnvironmentsEngine() throws {
+        let e = try engine(accepted: false)
+        var b = bottle(renderer: .dxmt)
+        b.settings.environment = ["CX_APPLEGPTK_LIBD3DSHARED_PATH": "${frameworks}/renderer/d3dmetal/external/libd3dshared.dylib",
+                                  "HB_SOME_RENDERER_FILE": "${renderers}/dxmt/wine"]
+        let env = try b.environment(engine: e)
+        XCTAssertEqual(env["CX_APPLEGPTK_LIBD3DSHARED_PATH"], e.frameworksDir.path + "/renderer/d3dmetal/external/libd3dshared.dylib")
+        XCTAssertEqual(env["HB_SOME_RENDERER_FILE"], e.renderersDir.path + "/dxmt/wine")
+        XCTAssertFalse(env.values.contains { $0.contains("${frameworks}") || $0.contains("${renderers}") })
     }
 
     func testEnvironmentFollowsTheDegradedRendererInsteadOfThrowing() throws {

@@ -126,8 +126,14 @@ public enum SessionWatch {
         return names
     }
 
+    /// What `ps` needs to print a command line as it is. Highball started from Finder has no
+    /// LANG, and ps then writes every byte outside ASCII as an escape ("M-d"), so a game folder
+    /// with Chinese letters or an accent never matched its own process line (Sense's demo,
+    /// highball#879, measured 2026-12-08), nor did anything under a home folder named with one.
+    public static let psEnvironment = ["LC_ALL": "en_US.UTF-8"]
+
     public static func currentProcessList() -> String {
-        (try? Shell.capture("/bin/ps", ["axww"])) ?? ""
+        (try? Shell.capture("/bin/ps", ["axww"], env: psEnvironment)) ?? ""
     }
 
     /// Process ids of the game's own processes inside a prefix, by command line. Used by Stop;

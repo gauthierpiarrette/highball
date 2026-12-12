@@ -36,6 +36,26 @@ public enum DiskUsage {
     }
 }
 
+extension Pin {
+    /// The installed game folder used by disk usage and Show in Finder.
+    public func installFolder(driveC: URL) -> URL {
+        let folder = executableURL(driveC: driveC).deletingLastPathComponent()
+        let binaries = folder.deletingLastPathComponent()
+        guard ["win32", "win64"].contains(folder.lastPathComponent.lowercased()),
+              binaries.lastPathComponent.lowercased() == "binaries" else { return folder }
+        let game = binaries.deletingLastPathComponent()
+        let root = game.deletingLastPathComponent()
+        let resolvedRoot = root.resolvingSymlinksInPath().standardizedFileURL.path
+        guard resolvedRoot != "/", resolvedRoot != driveC.resolvingSymlinksInPath().standardizedFileURL.path else { return folder }
+        // Unreal packages keep Content and the shared Engine outside the EXE directory.
+        for marker in [game.appending(path: "Content"), root.appending(path: "Engine")] {
+            var directory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: marker.path, isDirectory: &directory), directory.boolValue else { return folder }
+        }
+        return root
+    }
+}
+
 extension EpicStore {
     /// What legendary says a download of the game's build for `platform` ("Windows" or "Mac")
     /// takes, from its manifest: the bytes fetched and the installed size. Throws when legendary's

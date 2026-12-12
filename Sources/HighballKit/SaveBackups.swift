@@ -52,16 +52,14 @@ public struct SaveBackups: Sendable {
     /// linked folder (gogdl's os.path.isdir and legendary's os.walk follow links). A folder
     /// reached twice through links is walked once. Throws for a folder inside it that can't be
     /// read; one that isn't there holds nothing.
-    static func walk(_ folder: URL, confinedTo root: String? = nil) throws -> [URL] {
+    static func walk(_ folder: URL, skipping skip: ((URL) -> Bool)? = nil) throws -> [URL] {
         guard FileManager.default.fileExists(atPath: folder.path) else { return [] }
         var files: [URL] = [], walked = Set<String>()
         func walk(_ dir: URL) throws {
             guard walked.insert(dir.resolvingSymlinksInPath().path).inserted else { return }
             for name in try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted() {
                 let item = dir.appending(path: name)
-                if let root, !item.resolvingSymlinksInPath().path.hasPrefix(root + "/") {
-                    throw CocoaError(.fileReadNoPermission, userInfo: [NSURLErrorKey: item])
-                }
+                if skip?(item) == true { continue }
                 var isFolder: ObjCBool = false
                 if FileManager.default.fileExists(atPath: item.path, isDirectory: &isFolder), isFolder.boolValue { try walk(item) } else { files.append(item) }
             }
@@ -147,34 +145,72 @@ public struct SaveBackups: Sendable {
         }
     }
 
-    private static func copy(_ files: [URL], from folder: URL, into destination: URL, skipMissing: Bool = false) throws {
+    private static func copy(_ files: [URL], from folder: URL, into destination: URL, skipMissing: Bool = false, confined: Bool = false) throws {
         for file in files {
             let source = file.resolvingSymlinksInPath()
             if skipMissing && !FileManager.default.fileExists(atPath: source.path) { continue }
+            if confined {
+                // Recheck after the size prompt in case a file was relinked or replaced with a directory.
+                guard source.path.hasPrefix(folder.path + "/"),
+                      try source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                    throw CocoaError(.fileReadUnknown, userInfo: [NSURLErrorKey: file])
+                }
+            }
             let target = destination.appending(path: relativePath(file, in: folder))
             try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             try FileManager.default.copyItem(at: source, to: target)
         }
     }
 
-    /// Copies one explicitly selected game's save folder into the manual backups.
-    public func copyGameSaves(from source: URL, title: String) throws -> URL? {
+    public var manualFolder: URL { root.appending(path: "manual", directoryHint: .isDirectory) }
+
+    public struct ManualCopy: Sendable {
+        fileprivate let source: URL
+        fileprivate let files: [URL]
+        public let bytes: Int64
+        public let skippedLinks: Int
+        public var isEmpty: Bool { files.isEmpty }
+        public var needsConfirmation: Bool { bytes >= 1_000_000_000 || skippedLinks > 0 }
+    }
+
+    /// Walk once so the estimate and copy use the same selection. Links outside
+    /// the chosen folder (and dangling links) are omitted from manual copies.
+    public func prepareGameSaveCopy(from source: URL) throws -> ManualCopy {
         let source = source.resolvingSymlinksInPath().standardizedFileURL
         let rootPath = root.resolvingSymlinksInPath().standardizedFileURL.path
         let sourcePath = source.path
+        let fm = FileManager.default
         var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: sourcePath, isDirectory: &isDirectory), isDirectory.boolValue else {
+        guard fm.fileExists(atPath: sourcePath, isDirectory: &isDirectory), isDirectory.boolValue else {
             throw CocoaError(.fileReadNoSuchFile, userInfo: [NSURLErrorKey: source])
         }
         guard sourcePath != "/", sourcePath != rootPath, !rootPath.hasPrefix(sourcePath + "/"), !sourcePath.hasPrefix(rootPath + "/") else {
             throw CocoaError(.fileReadNoPermission, userInfo: [NSURLErrorKey: source])
         }
-        let files = try Self.walk(source, confinedTo: sourcePath)
-        guard !files.isEmpty else { return nil }
-        let manual = SaveBackups(root: self.root.appending(path: "manual", directoryHint: .isDirectory))
-        return try manual.backUp(into: manual.folder(MacAppStub.appName(for: title), install: source),
+        var skippedLinks = 0
+        let files = try Self.walk(source) { item in
+            let outside = !item.resolvingSymlinksInPath().path.hasPrefix(sourcePath + "/")
+            let dangling = !fm.fileExists(atPath: item.path) && (try? fm.destinationOfSymbolicLink(atPath: item.path)) != nil
+            if outside || dangling { skippedLinks += 1; return true }
+            return false
+        }
+        var bytes: Int64 = 0
+        for file in files {
+            let values = try file.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            guard values.isRegularFile == true, let size = values.fileSize else {
+                throw CocoaError(.fileReadUnknown, userInfo: [NSURLErrorKey: file])
+            }
+            bytes += Int64(size)
+        }
+        return ManualCopy(source: source, files: files, bytes: bytes, skippedLinks: skippedLinks)
+    }
+
+    public func copyGameSaves(_ plan: ManualCopy, title: String) throws -> URL? {
+        guard !plan.isEmpty else { return nil }
+        let manual = SaveBackups(root: manualFolder)
+        return try manual.backUp(into: manual.folder(MacAppStub.appName(for: title), install: plan.source),
                                  kind: .mac, kept: true) { partial in
-            try Self.copy(files, from: source, into: partial)
+            try Self.copy(plan.files, from: plan.source, into: partial, confined: true)
             return nil
         }
     }
