@@ -4,8 +4,8 @@ import HighballKit
 import Observation
 import os
 
-/// The three Settings tabs, so a deep link can select one.
-enum SettingsTab: Hashable { case environments, engine, troubleshooting }
+/// The Settings tabs, so a deep link can select one.
+enum SettingsTab: Hashable { case environments, engine, shortcuts, troubleshooting }
 
 /// A cloud-save conflict: this Mac's saves and the cloud's both changed since the last sync, so
 /// nothing moved and the player picks which copy wins (GOGSaves, EpicSaves).
@@ -2364,16 +2364,73 @@ final class AppState {
         }
     }
 
-    /// Writes the game's Mac app into ~/Applications/Highball and reveals it.
+    private static let shortcutFolderKey = "shortcutFolder"
+    var shortcutFolderPath = UserDefaults.standard.string(forKey: AppState.shortcutFolderKey) {
+        didSet {
+            let defaults = UserDefaults.standard
+            var previous = defaults.stringArray(forKey: Self.previousShortcutFoldersKey) ?? []
+            if let oldValue, !previous.contains(oldValue) { previous.append(oldValue) }
+            defaults.set(previous, forKey: Self.previousShortcutFoldersKey)
+            defaults.set(shortcutFolderPath, forKey: Self.shortcutFolderKey)
+            refreshShortcutIndex()
+        }
+    }
+    private static let previousShortcutFoldersKey = "previousShortcutFolders"
+    var shortcutFolder: URL {
+        shortcutFolderPath.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? MacAppStub.folder()
+    }
+    private var shortcutFolders: [URL] {
+        let previous = UserDefaults.standard.stringArray(forKey: Self.previousShortcutFoldersKey) ?? []
+        var seen: Set<String> = []
+        return ([shortcutFolder, MacAppStub.folder()] + previous.map { URL(fileURLWithPath: $0, isDirectory: true) })
+            .filter { seen.insert($0.standardizedFileURL.path).inserted }
+    }
+    private let shortcutQueue = DispatchQueue(label: "app.highball.shortcuts", qos: .userInitiated)
+    private var shortcuts: [String: URL] = [:]
+
+    init() { refreshShortcutIndex() }
+
+    private func refreshShortcutIndex() {
+        let folders = shortcutFolders
+        shortcutQueue.async {
+            let index = MacAppStub.index(in: folders)
+            DispatchQueue.main.async { self.shortcuts = index }
+        }
+    }
+
+    func chooseShortcutFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true
+        panel.directoryURL = shortcutFolder
+        panel.prompt = L("Use this folder")
+        panel.message = L("Choose where Highball creates new Mac shortcuts.")
+        if panel.runModal() == .OK, let url = panel.url { shortcutFolderPath = url.path }
+    }
+
+    func hasMacApp(libraryID: String) -> Bool {
+        shortcuts[libraryID] != nil
+    }
+
     func makeMacApp(for item: LibraryItem) {
         guard let target = PlayLink.target(for: item) else { return }
+        writeMacApp(title: item.title, target: target,
+                    cover: coverStore.coverURL(for: item.id) ?? item.artworkTall, icon: programIcon(for: item))
+    }
+
+    private func writeMacApp(title: String, target: PlayLink.Target, cover: URL?, icon: URL? = nil) {
         let url = PlayLink.url(for: target, token: PlayLink.token(in: paths))
-        let cover = coverStore.coverURL(for: item.id) ?? item.artworkTall
-        do {
-            let app = try MacAppStub.write(title: item.title, libraryID: item.id, url: url, cover: cover, icon: programIcon(for: item))
-            appendLog("made \(app.lastPathComponent) in ~/Applications/Highball")
-            NSWorkspace.shared.activateFileViewerSelecting([app])
-        } catch { fail(error) }
+        let folder = shortcutFolder, others = Array(shortcutFolders.dropFirst())
+        shortcutQueue.async {
+            do {
+                let app = try MacAppStub.write(title: title, libraryID: target.libraryID, url: url, cover: cover,
+                                               icon: icon, in: folder, otherFolders: others)
+                DispatchQueue.main.async {
+                    self.shortcuts[target.libraryID] = app
+                    self.appendLog("made shortcut at \(app.path)")
+                    NSWorkspace.shared.activateFileViewerSelecting([app])
+                }
+            } catch { DispatchQueue.main.async { self.fail(error) } }
+        }
     }
 
     /// The program an item runs: the largest .exe in a Steam or Epic game's folder, a pin's own.
@@ -2533,21 +2590,26 @@ final class AppState {
     /// A Mac app for a launcher (Steam, Epic, …) that opens it, installing it first if needed
     /// (issue #53). Highball's own icon stands in for a cover.
     func makeMacApp(forLauncher id: String, short: String) {
-        let url = PlayLink.url(for: .launcher(id: id), token: PlayLink.token(in: paths))
         let icon = Bundle.main.url(forResource: "AppIcon", withExtension: "png")
-        do {
-            let app = try MacAppStub.write(title: short, libraryID: "launcher:\(id)", url: url, cover: icon)
-            appendLog("made \(app.lastPathComponent) in ~/Applications/Highball")
-            NSWorkspace.shared.activateFileViewerSelecting([app])
-        } catch { fail(error) }
+        writeMacApp(title: short, target: .launcher(id: id), cover: icon)
     }
 
-    /// Trashes the Mac app for a game or a launcher (issue #97).
-    func removeMacApp(title: String) {
-        do {
-            try MacAppStub.remove(for: title)
-            appendLog("removed the Mac app for \(title) from ~/Applications/Highball")
-        } catch { fail(error) }
+    func removeMacApp(libraryID: String) {
+        guard let app = shortcuts[libraryID] else { return }
+        shortcutQueue.async {
+            do {
+                try MacAppStub.remove(libraryID: libraryID, at: app)
+                DispatchQueue.main.async {
+                    self.appendLog("removed shortcut at \(app.path)")
+                    self.refreshShortcutIndex()
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.refreshShortcutIndex()
+                    self.fail(error)
+                }
+            }
+        }
     }
 
     /// Opens Wine's Add/Remove Programs in the environment, the way to uninstall a Windows

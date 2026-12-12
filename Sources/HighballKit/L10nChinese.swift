@@ -615,6 +615,7 @@ extension L10n {
         " It said: %@": " 错误信息：%@",
         "%@ didn't finish.": "%@未完成。",
         "The installer": "安装程序",
+        "Moves this game's Mac shortcut to the Trash.": "将该游戏的 Mac 快捷方式移到废纸篓。",
         "Game settings": "游戏设置",
         "Keep the %@ fix you applied under Game settings": "保留你在“游戏设置”中应用的 %@ 修复方案",
         "Leave the optional %@ fix alone; it is under Game settings for when the notes say your Mac needs it": "暂不应用可选的 %@ 修复方案；当说明指出你的 Mac 需要它时，可在“游戏设置”中启用",

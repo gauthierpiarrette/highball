@@ -48,4 +48,58 @@ final class PlayLinkTests: XCTestCase {
         XCTAssertEqual(plist["CFBundleDisplayName"] as? String, name)
         XCTAssertEqual(plist["CFBundleExecutable"] as? String, "launch")
     }
+
+    func testShortcutsUseChosenFolderWithoutReplacingAnotherApp() throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appending(path: "shortcuts-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let other = folder.appending(path: "Portal & Co.app", directoryHint: .isDirectory)
+        let marker = other.appending(path: "original")
+        try fm.createDirectory(at: other, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+        try Data("original".utf8).write(to: marker)
+        let link = PlayLink.url(for: .steam(appid: 620), token: "local")
+        let app = try MacAppStub.write(title: "Portal & Co", libraryID: "steam:620", url: link, cover: nil,
+                                       in: folder)
+        XCTAssertEqual(app.lastPathComponent, "Portal & Co 2.app")
+        XCTAssertEqual(try String(contentsOf: marker, encoding: .utf8), "original")
+        XCTAssertEqual(MacAppStub.index(in: [folder])["steam:620"]?.resolvingSymlinksInPath().path, app.resolvingSymlinksInPath().path)
+        let script = try String(contentsOf: app.appending(path: "Contents/MacOS/launch"), encoding: .utf8)
+        XCTAssertEqual(script, MacAppStub.launchScript(url: link))
+        let plist = try XCTUnwrap(NSDictionary(contentsOf: app.appending(path: "Contents/Info.plist")))
+        XCTAssertEqual(plist["CFBundleDisplayName"] as? String, "Portal & Co")
+
+        let nextFolder = folder.appending(path: "New folder", directoryHint: .isDirectory)
+        try fm.createDirectory(at: nextFolder, withIntermediateDirectories: false)
+        let updated = try MacAppStub.write(title: "Renamed", libraryID: "steam:620", url: link, cover: nil,
+                                           in: nextFolder, otherFolders: [folder])
+        XCTAssertTrue(MacAppStub.index(in: [nextFolder]).isEmpty)
+        XCTAssertEqual(updated.resolvingSymlinksInPath().path, app.resolvingSymlinksInPath().path, "same target uses its existing shortcut")
+        XCTAssertEqual(try String(contentsOf: marker, encoding: .utf8), "original")
+        try Shell.run("/usr/bin/codesign", ["--verify", "--strict", updated.path])
+    }
+
+    func testLegacyShortcutRequiresExactTargetEvenWhenBundleIDsCollide() throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appending(path: "legacy-shortcuts-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let contents = folder.appending(path: "Same Name.app/Contents")
+        try fm.createDirectory(at: contents.appending(path: "MacOS"), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+        let first = PlayLink.Target.epic(appName: "Tom's-game")
+        let second = PlayLink.Target.epic(appName: "Tom_s_game")
+        XCTAssertEqual(MacAppStub.bundleID(for: first.libraryID), MacAppStub.bundleID(for: second.libraryID))
+        try MacAppStub.infoPlist(appName: "Same Name", bundleID: MacAppStub.bundleID(for: first.libraryID))
+            .write(to: contents.appending(path: "Info.plist"), atomically: true, encoding: .utf8)
+        let url = PlayLink.url(for: first, token: "local")
+        let scriptURL = contents.appending(path: "MacOS/launch")
+        for script in ["#!/bin/sh\nexec /usr/bin/open \"\(url.absoluteString)\"\n",
+                       "#!/bin/sh\nexec /usr/bin/open -g \"\(url.absoluteString)\"\n",
+                       MacAppStub.launchScript(url: url)] {
+            try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+            let index = MacAppStub.index(in: [folder])
+            let app = try XCTUnwrap(index[first.libraryID])
+            XCTAssertNil(index[second.libraryID])
+            XCTAssertThrowsError(try MacAppStub.remove(libraryID: second.libraryID, at: app))
+            XCTAssertTrue(fm.fileExists(atPath: app.path))
+        }
+    }
 }
