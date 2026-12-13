@@ -134,7 +134,9 @@ struct EnvironmentsPane: View {
                     EnvironmentSettingsPage(bottle: bottle, showsInlineBack: true)
                 }
             }
-            .sheet(isPresented: $showCreate) { CreateBottleSheet() }
+            .sheet(isPresented: $showCreate) {
+                CreateBottleSheet(suggestedName: state.availableEnvironmentName("play"))
+            }
             .deleteEnvironmentDialog(pendingDelete, isPresented: .init(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }))
             #if DEBUG
             // HB_DEBUG_SETTINGS="<environment>" (see ContentView) lands on that environment's page.
@@ -243,7 +245,7 @@ struct EnginePane: View {
     var body: some View {
         @Bindable var state = state
         VStack(alignment: .leading, spacing: 14) {
-            Text(L("The engine is the Wine build and graphics layers Highball runs games with. Choose it when creating an environment, or in that environment’s Engine settings. An update never moves an environment to a different Wine build on its own."))
+            Text(L("The engine is the Wine build and graphics layers Highball runs games with. Choose it when creating an environment, or under Advanced in that environment’s settings. An update never moves an environment to a different Wine build on its own."))
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let engine = state.defaultEngine {
                 GroupBox {

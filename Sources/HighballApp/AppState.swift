@@ -1547,24 +1547,36 @@ final class AppState {
     private func performMove(_ stale: Bottle, to target: InstalledEngine) async throws {
         guard var bottle = try? bottleStore.get(stale.name) else { throw HighballError.invalid("bottle '\(stale.name)' no longer exists") }
         guard bottle.settings.engineID != target.id else { return }
-        await MainActor.run { self.engineSwitchStep = .stopPrograms }
-        let source = try? engineStore.engine(bottle.settings.engineID)
+        guard bottle.settings.engineID == stale.settings.engineID else {
+            throw HighballError.invalid("the engine for '\(bottle.name)' changed during the switch")
+        }
+        let sourceID = bottle.settings.engineID
+        engineSwitchStep = .stopPrograms
+        let source = try? engineStore.engine(sourceID)
         if let source {
             let runnerOld = WineRunner(paths: paths, engine: source, bottle: bottle)
             try? runnerOld.kill()
-            try? await Task.sleep(for: .seconds(2))
+            try await Task.sleep(for: .seconds(2))
         }
-        bottle.settings.engineID = target.id
-        if !bottle.supportsDLSS(engine: target) { bottle.settings.dlssEnabled = false }
-        try bottle.save()
-        guard EngineManifest.needsPrefixRefresh(from: source?.manifest, to: target.manifest) else {
-            await MainActor.run { self.appendLog("bottle '\(bottle.name)' moved to \(target.id) (same Wine, no prefix refresh needed)") }
-            return
+
+        // The review reads the saved engine ID to determine success. Keep the target
+        // in memory until setup succeeds so a failed refresh can be retried.
+        if EngineManifest.needsPrefixRefresh(from: source?.manifest, to: target.manifest) {
+            stage = String(format: L("Refreshing bottle '%@'"), bottle.name)
+            engineSwitchStep = .windowsSetup
+            bottle.settings.engineID = target.id
+            let runner = WineRunner(paths: paths, engine: target, bottle: bottle)
+            try await BottleStore.refreshPrefix(runner: runner, bottle: bottle)
         }
-        await MainActor.run { self.stage = String(format: L("Refreshing bottle '%@'"), bottle.name); self.engineSwitchStep = .windowsSetup }
-        let runner = WineRunner(paths: paths, engine: target, bottle: bottle)
-        try await BottleStore.refreshPrefix(runner: runner, bottle: bottle)
-        await MainActor.run { self.appendLog("bottle '\(bottle.name)' moved to \(target.id)") }
+        try Task.checkCancellation()
+        var latest = try bottleStore.get(bottle.name)
+        guard latest.settings.engineID == sourceID else {
+            throw HighballError.invalid("the engine for '\(bottle.name)' changed during the switch")
+        }
+        latest.settings.engineID = target.id
+        if !latest.supportsDLSS(engine: target) { latest.settings.dlssEnabled = false }
+        try latest.save()
+        appendLog("bottle '\(bottle.name)' moved to \(target.id)")
     }
 
     /// What to put in front of the user when something throws. Interpolating an NSError dumps
@@ -2201,6 +2213,11 @@ final class AppState {
         catch { fail(error) }
     }
 
+    func availableEnvironmentName(_ base: String) -> String {
+        BottleStore.freeName(BottleStore.safeName(fromTitle: base),
+                             taken: Set(bottles.map(\.name) + damagedBottles.map(\.name)))
+    }
+
     /// Shared creation/switch catalog. Only the assigned engine may be added from a hidden
     /// bundled line, so its architecture remains known without exposing other hidden engines.
     func engineChoices(currentID: String? = nil, selectedID: String? = nil, allRevisions: Bool = false) -> [EngineChoice] {
@@ -2251,7 +2268,7 @@ final class AppState {
                 let notes = try await runner.apply(recipe, resolve: { Self.recipe($0) }) { line in Task { @MainActor in self.appendLog(line) } }
                 for n in notes { await MainActor.run { self.appendLog("note: \(n)") } }
             }
-            await MainActor.run { self.selectedBottle = name; completed() }
+            await MainActor.run { self.selectedBottle = bottle.name; completed() }
         }
     }
 

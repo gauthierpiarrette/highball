@@ -2,12 +2,10 @@ import AppKit
 import SwiftUI
 import HighballKit
 
-/// Used by both creation and environment settings. This never resolves a missing engine
-/// through AppState.engine(for:), whose launch fallback would mislabel the assigned engine.
+/// Displays the engine selected for a new environment.
 struct EngineSummary: View {
     let choice: EngineChoice?
     let isDefault: Bool
-    let isCurrent: Bool
 
     var body: some View {
         if let choice {
@@ -16,7 +14,7 @@ struct EngineSummary: View {
                 if choice.displayName != choice.id {
                     Text(verbatim: choice.id).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                 }
-                EngineChoiceDetails(choice: choice, isDefault: isDefault, isCurrent: isCurrent)
+                EngineChoiceDetails(choice: choice, isDefault: isDefault)
             }
             .fixedSize(horizontal: false, vertical: true)
         } else {
@@ -29,7 +27,6 @@ struct EngineSummary: View {
 private struct EngineChoiceDetails: View {
     let choice: EngineChoice
     let isDefault: Bool
-    let isCurrent: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -38,8 +35,8 @@ private struct EngineChoiceDetails: View {
                     .foregroundStyle(.secondary)
             }
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { EngineChoiceBadges(choice: choice, isDefault: isDefault, isCurrent: isCurrent) }
-                VStack(alignment: .leading, spacing: 4) { EngineChoiceBadges(choice: choice, isDefault: isDefault, isCurrent: isCurrent) }
+                HStack(spacing: 8) { EngineChoiceBadges(choice: choice, isDefault: isDefault) }
+                VStack(alignment: .leading, spacing: 4) { EngineChoiceBadges(choice: choice, isDefault: isDefault) }
             }
             if !choice.supported, let floor = choice.minMacOS {
                 Text(String(format: L("This engine requires macOS %@ or later."), floor)).foregroundStyle(HB.amber)
@@ -51,7 +48,6 @@ private struct EngineChoiceDetails: View {
 private struct EngineChoiceBadges: View {
     let choice: EngineChoice
     let isDefault: Bool
-    let isCurrent: Bool
 
     var body: some View {
         Text(choice.missing ? L("Missing") : choice.installed ? L("Installed") : L("Download"))
@@ -59,93 +55,58 @@ private struct EngineChoiceBadges: View {
             Text(verbatim: ByteCountFormatter.string(fromByteCount: Int64(choice.downloadBytes), countStyle: .file))
         }
         if isDefault { Text(L("Default")) }
-        if isCurrent { Text(L("Current")) }
         if choice.custom { Text(L("Custom")) }
         if choice.channel == EngineChannels.preview { Text(L("Preview")) }
         if choice.channel == EngineChannels.beta { Text(L("Beta")) }
     }
 }
 
-/// The chooser owns a draft. Highlighting a row never writes
-/// environment settings. Review and separate creation remain in this same sheet, so they
-/// work from both the main window and Settings without dismiss/present races.
+/// Creation keeps the selected engine as a draft until the user applies it.
 struct EngineChooser: View {
     @Environment(AppState.self) private var state
     @Environment(\.dismiss) private var dismiss
-    let currentID: String?
-    let bottleName: String?
     let onSelect: (String) -> Void
     @State private var draftID: String
     @AppStorage(EngineStore.showOlderRevisionsKey) private var showOlderRevisions = false
-    @State private var review: AppState.EngineTransition?
-    @State private var newEnvironmentID: String?
-    @State private var newEnvironmentName = ""
 
-    init(selectionID: String, currentID: String? = nil, bottleName: String? = nil, onSelect: @escaping (String) -> Void) {
-        self.currentID = currentID
-        self.bottleName = bottleName
+    init(selectionID: String, onSelect: @escaping (String) -> Void) {
         self.onSelect = onSelect
         _draftID = State(initialValue: selectionID)
     }
 
     var body: some View {
-        if let review {
-            EngineTransitionSheet(transition: review)
-        } else if let newEnvironmentID {
-            CreateBottleSheet(engineID: newEnvironmentID, suggestedName: newEnvironmentName, sourceEnvironment: bottleName)
-        } else {
-            let choices = state.engineChoices(currentID: currentID, selectedID: draftID, allRevisions: showOlderRevisions)
-            let compatible = choices.filter { !$0.requiresNewEnvironment }
-            let separate = choices.filter(\.requiresNewEnvironment)
-            let selected = choices.first { $0.id == draftID }
-            VStack(alignment: .leading, spacing: 16) {
-                Text(L("Choose an engine")).font(.title2.bold())
-                Text(bottleName == nil ? L("Choose what this environment will run with.") : L("Changing the engine affects every program in this environment. You’ll review the switch before anything changes."))
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        EngineChoiceList(choices: compatible, selection: $draftID, defaultID: state.defaultEngine?.id, currentID: currentID)
-                        if !compatible.contains(where: { $0.selectable && $0.id != (currentID ?? draftID) }) {
-                            Text(L("No other compatible engines are available for this Mac."))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        if !separate.isEmpty {
-                            Text(L("Requires a new environment")).font(.headline)
-                            Text(L("Moving between Rosetta and native Apple silicon requires a new environment."))
-                                .font(.caption).foregroundStyle(.secondary)
-                            ForEach(separate) { choice in
-                                OtherArchitectureEngineRow(choice: choice, busy: state.busy) {
-                                    newEnvironmentName = BottleStore.freeName(
-                                        BottleStore.safeName(fromTitle: (bottleName ?? "play") + " - " + choice.displayName),
-                                        taken: Set(state.bottles.map(\.name) + state.damagedBottles.map(\.name)))
-                                    newEnvironmentID = choice.id
-                                }
-                            }
-                        }
-                        Toggle(L("Show older engine revisions"), isOn: $showOlderRevisions)
-                    }.padding(2)
-                }
-                .frame(maxHeight: 390)
-                EngineChooserActivity()
-                HStack {
-                    Button(L("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
-                    Spacer()
-                    Button(bottleName == nil ? L("Use engine") : L("Review switch…")) {
-                        guard let selected, selected.selectable, !selected.requiresNewEnvironment else { return }
-                        if let bottleName {
-                            review = AppState.EngineTransition(bottleName: bottleName, targetID: selected.id)
-                        } else {
-                            onSelect(selected.id)
-                            dismiss()
-                        }
+        let choices = state.engineChoices(selectedID: draftID, allRevisions: showOlderRevisions)
+        let selected = choices.first { $0.id == draftID }
+        VStack(alignment: .leading, spacing: 16) {
+            Text(L("Choose an engine")).font(.title2.bold())
+            Text(L("Choose what this environment will run with."))
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    EngineChoiceList(choices: choices, selection: $draftID, defaultID: state.defaultEngine?.id)
+                    if !choices.contains(where: { $0.selectable && $0.id != draftID }) {
+                        Text(L("No other compatible engines are available for this Mac."))
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(state.busy || selected?.selectable != true || selected?.requiresNewEnvironment == true || (bottleName != nil && draftID == currentID))
-                }
+                    Toggle(L("Show older engine revisions"), isOn: $showOlderRevisions)
+                }.padding(2)
             }
-            .padding(22)
-            .frame(width: 560)
+            .frame(maxHeight: 390)
+            EngineChooserActivity()
+            HStack {
+                Button(L("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button(L("Use engine")) {
+                    guard let selected, selected.selectable else { return }
+                    onSelect(selected.id)
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(state.busy || selected?.selectable != true)
+            }
         }
+        .padding(22)
+        .frame(width: 560)
     }
 }
 
@@ -153,13 +114,12 @@ private struct EngineChoiceList: View {
     let choices: [EngineChoice]
     @Binding var selection: String
     let defaultID: String?
-    let currentID: String?
 
     var body: some View {
         VStack(spacing: 8) {
             ForEach(choices) { choice in
                 EngineChoiceRow(choice: choice, selected: choice.id == selection,
-                                isDefault: choice.id == defaultID, isCurrent: choice.id == currentID) {
+                                isDefault: choice.id == defaultID) {
                     selection = choice.id
                     NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
                                          userInfo: [.announcement: String(format: L("Selected engine: %@"), choice.displayName), .priority: NSAccessibilityPriorityLevel.medium.rawValue])
@@ -173,14 +133,13 @@ private struct EngineChoiceRow: View {
     let choice: EngineChoice
     let selected: Bool
     let isDefault: Bool
-    let isCurrent: Bool
     let select: () -> Void
 
     var body: some View {
         Button(action: select) {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: selected ? "largecircle.fill.circle" : "circle").padding(.top, 2).accessibilityHidden(true)
-                EngineSummary(choice: choice, isDefault: isDefault, isCurrent: isCurrent)
+                EngineSummary(choice: choice, isDefault: isDefault)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(12)
@@ -195,48 +154,62 @@ private struct EngineChoiceRow: View {
     }
 }
 
-private struct OtherArchitectureEngineRow: View {
-    let choice: EngineChoice
-    let busy: Bool
-    let create: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            EngineSummary(choice: choice, isDefault: false, isCurrent: false)
-            Button(L("New environment…"), action: create).disabled(busy || !choice.selectable)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 10).fill(HB.card))
-    }
-}
-
-struct EnvironmentEngineSection: View {
+struct EnvironmentEnginePicker: View {
     @Environment(AppState.self) private var state
     let engineID: String
     let bottleName: String
-    @State private var showChooser = false
+    @AppStorage(EngineStore.showOlderRevisionsKey) private var showOlderRevisions = false
+    @State private var pendingEngine: EngineChoice?
 
     var body: some View {
-        let choices = state.engineChoices(currentID: engineID, selectedID: engineID)
+        let choices = state.engineChoices(currentID: engineID, allRevisions: showOlderRevisions)
         let current = choices.first { $0.id == engineID }
-        Section(L("Engine")) {
-            EngineSummary(choice: current, isDefault: engineID == state.defaultEngine?.id, isCurrent: true)
-            if choices.contains(where: { $0.id != engineID && $0.selectable }) {
-                Button(L("Change…")) { showChooser = true }
+        Picker(L("Engine"), selection: Binding(
+            get: { engineID },
+            set: { id in
+                guard !state.busy, id != engineID,
+                      let choice = choices.first(where: { $0.id == id }), choice.selectable else { return }
+                pendingEngine = choice
+            }
+        )) {
+            ForEach(choices) { choice in
+                Text(verbatim: label(for: choice))
+                    .tag(choice.id)
+                    .disabled(!choice.selectable)
+            }
+        }
+        .pickerStyle(.menu)
+        .disabled(state.busy)
+        .sheet(item: $pendingEngine) { choice in
+            if choice.requiresNewEnvironment {
+                CreateBottleSheet(engineID: choice.id, suggestedName: state.availableEnvironmentName(bottleName + " - " + choice.displayName),
+                                  sourceEnvironment: bottleName)
             } else {
-                Text(L("No other engines are available for this Mac.")).font(.caption).foregroundStyle(.secondary)
-                Button(L("Choose an engine…")) { showChooser = true }
+                EngineTransitionSheet(transition: .init(bottleName: bottleName, targetID: choice.id))
             }
-            if current?.installed == false {
-                Button(L("Install again")) { state.reinstallEngine(engineID) }.disabled(state.busy || current?.supported != true)
-            }
-            Text(L("Changing the engine affects every program in this environment. You’ll review the switch before anything changes."))
-                .font(.caption).foregroundStyle(.secondary)
         }
-        .sheet(isPresented: $showChooser) {
-            EngineChooser(selectionID: engineID, currentID: engineID, bottleName: bottleName, onSelect: { _ in })
+
+        Toggle(L("Show older engine revisions"), isOn: $showOlderRevisions)
+        if current?.installed == false {
+            Button(L("Install again")) { state.reinstallEngine(engineID) }
+                .disabled(state.busy || current?.supported != true)
         }
+        Text(L("Changing the engine affects every program in this environment. You’ll review the switch before anything changes."))
+            .font(.caption).foregroundStyle(.secondary)
+    }
+
+    private func label(for choice: EngineChoice) -> String {
+        var details: [String] = []
+        if choice.missing { details.append(L("Missing")) }
+        else if !choice.installed { details.append(L("Download")) }
+        if choice.custom { details.append(L("Custom")) }
+        if choice.requiresNewEnvironment { details.append(L("Requires a new environment")) }
+        if !choice.supported, let floor = choice.minMacOS {
+            details.append(String(format: L("This engine requires macOS %@ or later."), floor))
+        }
+        let name = choice.displayName == choice.id ? choice.id : "\(choice.displayName) · \(choice.id)"
+        guard !details.isEmpty else { return name }
+        return "\(name) (\(details.joined(separator: " · ")))"
     }
 }
 

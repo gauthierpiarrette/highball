@@ -291,12 +291,11 @@ struct RendererBadge: View {
 // MARK: - Environment settings page
 
 private enum EnvironmentSettingsSection: CaseIterable {
-    case graphics, engine, display, compatibility, components, advanced
+    case graphics, display, compatibility, components, advanced
 
     var title: String {
         switch self {
         case .graphics: L("Graphics")
-        case .engine: L("Engine")
         case .display: L("Display")
         case .compatibility: L("Compatibility")
         case .components: L("Windows components")
@@ -347,13 +346,13 @@ struct EnvironmentSettingsPage: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(bottle.name).font(.title2.bold())
                     // "Wine 10.0", as the engine prompts say it: the full build name and revision are
-                    // in Engine settings, and at full length they crowded the title.
+                    // under Advanced, and at full length they crowded the title.
                     Text(state.engines.first { $0.id == liveBottle.settings.engineID }
                         .map { GamePageCopy.shortEngineName($0.manifest) } ?? liveBottle.settings.engineID)
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
-                Text(selectedSection == .engine ? L("Engine changes require review") : L("Changes save automatically")).font(.caption).foregroundStyle(.secondary)
+                Text(L("Changes save automatically")).font(.caption).foregroundStyle(.secondary)
                 // In the Settings window the page already has Back, which does the same thing.
                 if !showsInlineBack {
                     Button(L("Done")) { dismiss() }.keyboardShortcut(.defaultAction)
@@ -561,11 +560,9 @@ struct EnvironmentSettingsPage: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                if selectedSection == .engine {
-                    EnvironmentEngineSection(engineID: liveBottle.settings.engineID, bottleName: liveBottle.name)
-                }
                 if selectedSection == .advanced {
                     Section(L("Advanced")) {
+                        EnvironmentEnginePicker(engineID: liveBottle.settings.engineID, bottleName: liveBottle.name)
                         TextField(L("DLL overrides"), text: binding(\.dllOverrides), prompt: Text(verbatim: "version=n,b;winmm=n,b"))
                             .font(.body.monospaced())
                         Text(L("Extra Wine DLL overrides for this environment, semicolon separated. Mods like Cyber Engine Tweaks need version=n,b."))

@@ -836,7 +836,7 @@ struct CreateBottleSheet: View {
             }
             GroupBox(L("Engine")) {
                 VStack(alignment: .leading, spacing: 10) {
-                    EngineSummary(choice: selected, isDefault: id == state.defaultEngine?.id, isCurrent: false)
+                    EngineSummary(choice: selected, isDefault: id == state.defaultEngine?.id)
                     if choices.contains(where: { $0.id != id && $0.selectable }) {
                         Button(L("Change…")) { showChooser = true }
                     } else {
