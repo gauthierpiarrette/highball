@@ -61,6 +61,48 @@ final class SaveBackupsTests: XCTestCase {
         XCTAssertThrowsError(try backups.prepareGameSaveCopy(from: root))
     }
 
+    func testDirectoryAliasKeepsSavesUnderTheirOriginalPath() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let source = root.appending(path: "saves")
+        let real = source.appending(path: "profiles")
+        try fm.createDirectory(at: real, withIntermediateDirectories: true)
+        try Data("slot".utf8).write(to: real.appending(path: "slot"))
+        try fm.createSymbolicLink(at: source.appending(path: "alias"), withDestinationURL: real)
+        let backups = SaveBackups(root: root.appending(path: "backups"))
+        let plan = try backups.prepareGameSaveCopy(from: source)
+        XCTAssertEqual(plan.skippedLinks, 1)
+        XCTAssertEqual(plan.bytes, 4)
+        let copy = try XCTUnwrap(try backups.copyGameSaves(plan, title: "Game"))
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: copy.path), ["profiles"])
+        XCTAssertEqual(try Data(contentsOf: copy.appending(path: "profiles/slot")), Data("slot".utf8))
+        XCTAssertThrowsError(try backups.prepareGameSaveCopy(from: root)) {
+            XCTAssertEqual(String(describing: $0), L10n.translate("This folder contains Highball’s save copies. Choose the game’s save folder."))
+        }
+    }
+
+    func testCancelledManualCopyLeavesNoBackup() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let source = root.appending(path: "saves")
+        try fm.createDirectory(at: source, withIntermediateDirectories: true)
+        try Data("slot".utf8).write(to: source.appending(path: "slot"))
+        let backups = SaveBackups(root: root.appending(path: "backups"))
+        let plan = try backups.prepareGameSaveCopy(from: source)
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try backups.copyGameSaves(plan, title: "Game")
+        }
+        do {
+            _ = try await task.value
+            XCTFail("The cancelled copy finished")
+        } catch is CancellationError {}
+        let contents = fm.enumerator(atPath: backups.root.path)?.allObjects as? [String] ?? []
+        XCTAssertFalse(contents.contains { $0.contains("-mac") || $0.hasSuffix(".partial") })
+    }
+
     func testLargeManualCopyRequiresConfirmationBeforeWritingAnything() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appending(path: UUID().uuidString)

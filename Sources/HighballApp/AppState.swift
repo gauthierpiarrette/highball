@@ -2407,14 +2407,17 @@ final class AppState {
             || usersInBottle.contains {
                 $0.resolvingSymlinksInPath().standardizedFileURL.path == candidate
             }
+        do { try backups.validateManualSource(source) } catch { fail(error); return }
         guard !isTooBroad else {
             fail(HighballError.failed(L("Choose the game's save folder, not an entire drive or Windows user folder.")))
             return
         }
 
-        runBusy(String(format: L("Copying saves for %@"), item.title)) {
-            let plan = try await Task.detached { try backups.prepareGameSaveCopy(from: source) }.value
-            let skipped = String(format: L("Links outside the selected folder or with a missing target will be skipped: %lld."), Int64(plan.skippedLinks))
+        runBusy(String(format: L("Copying saves for %@"), item.title), stop: .cancelTask(label: L("Stop"))) {
+            async let scan = backups.prepareGameSaveCopy(from: source)
+            let plan = try await scan
+            try Task.checkCancellation()
+            let skipped = String(format: L("Links to folders, missing files or files outside the selected folder will be skipped: %lld."), Int64(plan.skippedLinks))
             guard !plan.isEmpty else {
                 let empty = L("The selected folder has no files to copy.")
                 throw HighballError.failed(plan.skippedLinks == 0 ? empty : empty + " " + skipped)
@@ -2430,9 +2433,8 @@ final class AppState {
                 guard alert.runModal() == .alertSecondButtonReturn else { throw CancellationError() }
             }
             guard !self.runningSessions.contains(where: { $0.libraryID == item.id }) else { throw CancellationError() }
-            guard let copy = try await Task.detached(operation: {
-                try backups.copyGameSaves(plan, title: item.title)
-            }).value else { throw HighballError.failed(L("The selected folder has no files to copy.")) }
+            async let copying = backups.copyGameSaves(plan, title: item.title)
+            guard let copy = try await copying else { throw HighballError.failed(L("The selected folder has no files to copy.")) }
             self.appendLog("copied saves for \(item.title) to \(copy.path)")
             self.busyDoneOverride = DoneState(title: L("Save copy created"), ctaTitle: L("Show in Finder"), cta: {
                 NSWorkspace.shared.activateFileViewerSelecting([copy])
