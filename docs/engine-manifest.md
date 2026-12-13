@@ -96,6 +96,10 @@ catalog visibility (`beta` or `preview`, omitted for everyone). `refreshesPrefix
 a changed component requests prefix setup again even when the Wine checksum has
 not changed.
 
+An Intel engine with `nativeGameIdentity: true` can launch mapped Steam games
+through their own macOS bundles. `nativeGameWindow: true` enables per-game
+window and cursor settings. Omit a flag when the engine lacks the corresponding patch.
+
 `license`, `version`, `note`, `notes` and `licenses` provide attribution, descriptions
 and license text. `acceptedLicenses` is installed state. `layout`, `provides`,
 `verified`, `alternatives`, component `env` and `replacesTemplateRenderer` are
