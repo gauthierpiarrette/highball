@@ -307,7 +307,6 @@ struct EnvironmentSettingsPage: View {
     // Settings' TabView owns the window toolbar; its generated navigation arrow does not pop.
     var showsInlineBack = false
     @State private var selectedSection: EnvironmentSettingsSection = .graphics
-    @AppStorage(EngineStore.showOlderRevisionsKey) private var showOlderRevisions = false
     @State private var confirmDelete = false
     @State private var showFrameGenInfo = false
 
@@ -344,7 +343,8 @@ struct EnvironmentSettingsPage: View {
                     Text(bottle.name).font(.title2.bold())
                     // "Wine 10.0", as the engine prompts say it: the full build name and revision are
                     // under Advanced, and at full length they crowded the title.
-                    Text(engine.map { GamePageCopy.shortEngineName($0.manifest) } ?? "")
+                    Text(state.engines.first { $0.id == liveBottle.settings.engineID }
+                        .map { GamePageCopy.shortEngineName($0.manifest) } ?? liveBottle.settings.engineID)
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
@@ -558,25 +558,7 @@ struct EnvironmentSettingsPage: View {
                 }
                 if selectedSection == .advanced {
                     Section(L("Advanced")) {
-                        let offered = state.offeredEngines(for: state.bottles.first { $0.name == bottle.name } ?? bottle)
-                        if offered.count > 1 {
-                            Picker(L("Engine"), selection: Binding(
-                                get: { (state.bottles.first { $0.name == bottle.name } ?? bottle).settings.engineID },
-                                set: { newID in
-                                    let current = state.bottles.first { $0.name == bottle.name } ?? bottle
-                                    guard newID != current.settings.engineID else { return }
-                                    dismiss()   // show the switch confirmation from the main window
-                                    state.engineTransition = AppState.EngineTransition(bottleName: current.name, targetID: newID)
-                                })) {
-                                ForEach(offered, id: \.id) { e in
-                                    Text(verbatim: e.missing ? "\(e.label) (\(L("missing")))" : e.installed ? e.label : "\(e.label) (\(L("download")))").tag(e.id)
-                                }
-                            }
-                            .disabled(state.busy)
-                            Toggle(L("Show older engine revisions"), isOn: $showOlderRevisions)
-                            Text(L("Environments never change engine on their own. Switching re-runs the Windows setup when the Wine build differs; switching back is the same step. An engine marked download is fetched first."))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
+                        EnvironmentEnginePicker(engineID: liveBottle.settings.engineID, bottleName: liveBottle.name)
                         TextField(L("DLL overrides"), text: binding(\.dllOverrides), prompt: Text(verbatim: "version=n,b;winmm=n,b"))
                             .font(.body.monospaced())
                         Text(L("Extra Wine DLL overrides for this environment, semicolon separated. Mods like Cyber Engine Tweaks need version=n,b."))

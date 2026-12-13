@@ -99,6 +99,13 @@ in `~/.zprofile` if present.
 Alt so Alt-based game bindings keep working. Turn it off per environment (Settings, then
 Environments) for Wine's default, where Command acts as Alt.
 
+**New environment** shows the selected engine before creation. Choose **Change…** to pick
+an installed engine or a download, including custom builds installed through the CLI. For an
+existing environment, open **Environment settings → Advanced → Engine** and review the switch
+before it starts. Changing the engine affects every program in that environment. Engines with
+a different architecture open the **New environment** form to create a separate environment
+without transferring games or saves.
+
 <details><summary>Prefer the terminal? The CLI does everything the app does.</summary>
 
 In Highball.app, choose **Settings → Troubleshooting → Install Command-Line Tool** to create
