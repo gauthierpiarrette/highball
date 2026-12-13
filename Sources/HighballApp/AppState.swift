@@ -1309,7 +1309,12 @@ final class AppState {
     func refreshSteamInstalls() {
         watchInstallDirectories()
         let games = Dictionary(bottles.map { ($0.name, SteamLibrary.games(in: $0)) }, uniquingKeysWith: { a, _ in a })
-        if games != gamesByBottle { gamesByBottle = games; forgetProgramExecutables(); rebuildLibrary() }
+        if games != gamesByBottle {
+            gamesByBottle = games
+            reconcileNativeGameFeatures()
+            forgetProgramExecutables()
+            rebuildLibrary()
+        }
     }
 
     /// Re-reads what Battle.net installed in each bottle. Its own watcher calls this when the update
@@ -1385,6 +1390,7 @@ final class AppState {
         if selectedBottle == nil { selectedBottle = bottles.first?.name }
         // Never trap on duplicate names (a Finder-duplicated bottle crashed the app at launch — issue #13).
         gamesByBottle = Dictionary(bottles.map { ($0.name, SteamLibrary.games(in: $0)) }, uniquingKeysWith: { a, _ in a })
+        reconcileNativeGameFeatures()
         watchInstallDirectories()
         macSteamGames = MacSteam.installedGames()
         readBattleNetInstalls()
@@ -1410,6 +1416,27 @@ final class AppState {
                 dirs.append(root.deletingLastPathComponent().appending(path: "highball-db/db/games"))
             }
             gameDB = GameDB(directories: dirs)
+        }
+    }
+
+    private func reconcileNativeGameFeatures() {
+        for bottle in bottles {
+            guard let engine = engine(for: bottle) else { continue }
+            let installed = Set((gamesByBottle[bottle.name] ?? []).map(\.appid))
+            let runner = WineRunner(paths: paths, engine: engine, bottle: bottle)
+            Task {
+                do {
+                    try await runner.clearUnsupportedNativeFeatures()
+                    if engine.manifest.nativeGameWindow != true || engine.manifest.isNativeARM64 {
+                        let legacy = await Task.detached { NativeGameWindow.hasLegacyOverrides(in: bottle) }.value
+                        if legacy { legacyWindowBottles.insert(bottle.name) }
+                        else { legacyWindowBottles.remove(bottle.name) }
+                    }
+                    if engine.manifest.nativeGameIdentity == true && !engine.manifest.isNativeARM64 {
+                        try await SteamGameIdentity.shared.pruneUninstalled(in: bottle, installed: installed)
+                    }
+                } catch { appendLog("Could not reconcile native game settings for \(bottle.name): \(error.localizedDescription)") }
+            }
         }
     }
 
@@ -2507,27 +2534,42 @@ final class AppState {
         setDisplayModeEmulation(on, in: bottle, executable: exe)
     }
 
-    private var nativeGameWindowCache: [String: (modified: Date, mode: NativeGameWindow)] = [:]
+    private var legacyWindowBottles: Set<String> = []
+    private var nativeGameWindowCache: [String: (modified: Date, mode: NativeGameWindow?)] = [:]
     @ObservationIgnored private var nativeGameWindowWritten: [String: (at: Date, mode: NativeGameWindow)] = [:]
 
+    func supportsNativeGameWindow(for item: LibraryItem) -> Bool {
+        guard let bottle = bottles.first(where: { $0.name == item.bottleName }),
+              let engine = engines.first(where: { $0.id == bottle.settings.engineID }) ?? defaultEngine else { return false }
+        return engine.manifest.nativeGameWindow == true && !engine.manifest.isNativeARM64
+    }
+
     func nativeGameWindow(for item: LibraryItem) -> NativeGameWindow? {
-        guard let name = item.bottleName, let bottle = bottles.first(where: { $0.name == name }),
-              engine(for: bottle)?.manifest.nativeGameWindow == true,
-              let exe = programExecutable(for: item) else { return nil }
+        let supported = supportsNativeGameWindow(for: item)
+        guard let name = item.bottleName, supported || legacyWindowBottles.contains(name),
+              let bottle = bottles.first(where: { $0.name == name }), let exe = programExecutable(for: item) else { return nil }
         _ = registryVersion
         let reg = bottle.url.appending(path: "user.reg")
         let modified = (try? reg.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
         let key = bottle.name + "|" + exe.lastPathComponent.lowercased()
-        if let written = nativeGameWindowWritten[key], written.at > modified { return written.mode }
-        if let hit = nativeGameWindowCache[key], hit.modified == modified { return hit.mode }
-        let mode = NativeGameWindow.read(in: bottle, executable: exe)
-        nativeGameWindowCache[key] = (modified, mode)
-        return mode
+        let configured: NativeGameWindow?
+        if let written = nativeGameWindowWritten[key], written.at > modified {
+            configured = written.mode
+        } else if let hit = nativeGameWindowCache[key], hit.modified == modified {
+            configured = hit.mode
+        } else {
+            configured = NativeGameWindow.configured(in: bottle, executable: exe)
+            nativeGameWindowCache[key] = (modified, configured)
+        }
+        if supported { return configured ?? .standard }
+        // Unmarked settings from older versions may also have been set by hand. Keep an
+        // explicit reset available without offering a new opt-in on an unsupported engine.
+        return configured == .standard ? nil : configured
     }
 
     func setNativeGameWindow(_ mode: NativeGameWindow, for item: LibraryItem) {
         guard let name = item.bottleName, let bottle = bottles.first(where: { $0.name == name }),
-              let engine = engine(for: bottle), engine.manifest.nativeGameWindow == true,
+              let engine = engine(for: bottle), mode == .standard || supportsNativeGameWindow(for: item),
               let exe = programExecutable(for: item) else { return }
         let key = bottle.name + "|" + exe.lastPathComponent.lowercased()
         runBusy(L("Saving window mode")) {
@@ -3421,7 +3463,7 @@ final class AppState {
             let runner = WineRunner(paths: paths, engine: engine, bottle: bottle)
             await adoptRuntimesInstalledByGames(in: bottle, engine: engine)
             await removeMacMetadataFiles(from: folder, of: game.name)
-            do { try SteamGameIdentity.prepare(game, in: bottle, engine: engine) }
+            do { try await SteamGameIdentity.shared.prepare(game, in: bottle, engine: engine) }
             catch { await MainActor.run { self.appendLog("Could not prepare the macOS identity for \(game.name): \(error.localizedDescription)") } }
             // A running client would serve the launch with its own environment; when that is
             // not the game's, cold-start first: never under a running game, Steam's or not.

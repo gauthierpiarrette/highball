@@ -1018,7 +1018,9 @@ struct GameDetailView: View {
                                         get: { mode }, set: { state.setNativeGameWindow($0, for: item) })) {
                                         Text(L("Game default")).tag(NativeGameWindow.standard)
                                         Text(L("macOS window")).tag(NativeGameWindow.native)
+                                            .disabled(!state.supportsNativeGameWindow(for: item))
                                         Text(L("macOS window with free cursor")).tag(NativeGameWindow.freeCursor)
+                                            .disabled(!state.supportsNativeGameWindow(for: item))
                                     }.labelsHidden().frame(maxWidth: 360)
                                         .disabled(state.busy)
                                     Text(L("Restart the game and select its windowed mode. Free cursor may affect games that need a locked mouse."))
