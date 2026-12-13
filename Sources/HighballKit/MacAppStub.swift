@@ -18,7 +18,8 @@ public enum MacAppStub {
     }
 
     public static func infoPlist(appName: String, bundleID: String, libraryID: String? = nil) -> String {
-        // A title is text, not markup: a bare ampersand in the plist makes the app unreadable.
+        // A title is text, not markup: "Mount & Blade II" left a bare ampersand in the plist,
+        // which plutil rejects and macOS cannot read the app's name or executable from.
         let owner = libraryID.map { "<key>HighballShortcutLibraryID</key><string>\(xmlEscaped($0))</string>" } ?? ""
         return """
         <?xml version="1.0" encoding="UTF-8"?>
@@ -62,16 +63,37 @@ public enum MacAppStub {
         return "app.highball.stub.\(safe)"
     }
 
+    public struct Shortcut: Sendable {
+        public let libraryID: String
+        public let app: URL
+    }
+
     /// Search the chosen folder first. Existing shortcuts stay in their original folder.
-    public static func index(in folders: [URL]) -> [String: URL] {
-        var shortcuts: [String: URL] = [:]
+    public static func index(in folders: [URL], currentPins: Set<String> = []) -> [String: Shortcut] {
+        var shortcuts: [String: Shortcut] = [:]
         for folder in folders {
             let apps = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles])) ?? []
             for app in apps {
-                if let id = libraryID(of: app), shortcuts[id] == nil { shortcuts[id] = app }
+                if let id = libraryID(of: app), shortcuts[id] == nil {
+                    shortcuts[id] = Shortcut(libraryID: id, app: app)
+                }
             }
         }
+        // Renaming a bottle changes the pin's library ID but keeps its UUID (#753). A copied
+        // bottle can keep the same UUID too: only alias a unique live pin to a unique owner.
+        let owners = uniquePins(shortcuts.keys)
+        for (uuid, id) in uniquePins(currentPins) where shortcuts[id] == nil {
+            if let owner = owners[uuid] { shortcuts[id] = shortcuts[owner] }
+        }
         return shortcuts
+    }
+
+    private static func uniquePins(_ ids: some Sequence<String>) -> [UUID: String] {
+        var groups: [UUID: [String]] = [:]
+        for id in ids {
+            if case let .pin(_, uuid)? = PlayLink.Target(libraryID: id) { groups[uuid, default: []].append(id) }
+        }
+        return groups.compactMapValues { $0.count == 1 ? $0[0] : nil }
     }
 
     private static func libraryID(of app: URL) -> String? {
@@ -102,22 +124,30 @@ public enum MacAppStub {
         return URL(string: link).flatMap(PlayLink.parse)?.target.libraryID
     }
 
-    /// Moves the game's or launcher's own shortcut to the Trash (issue #97).
-    public static func remove(libraryID: String, at app: URL) throws {
-        guard Self.libraryID(of: app) == libraryID else {
-            throw CocoaError(.fileReadUnknown, userInfo: [NSURLErrorKey: app])
+    /// Moves the game's or launcher's own shortcut to the Trash (issue #97). Nothing else references it.
+    @discardableResult
+    public static func remove(libraryID: String, at app: URL) throws -> Bool {
+        do {
+            guard Self.libraryID(of: app) == libraryID else {
+                // Finder may already have removed it. A different app at the same path must stay.
+                _ = try FileManager.default.attributesOfItem(atPath: app.path)
+                throw CocoaError(.fileReadUnknown, userInfo: [NSURLErrorKey: app])
+            }
+            try FileManager.default.trashItem(at: app, resultingItemURL: nil)
+            return true
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return false
         }
-        try FileManager.default.trashItem(at: app, resultingItemURL: nil)
     }
 
     /// Writes (or rewrites) the bundle and returns its location. The program icon or cover
     /// becomes its icon when sips and iconutil can convert it. The stub also works without one.
     @discardableResult
     public static func write(title: String, libraryID: String, url: URL, cover: URL?, icon: URL? = nil,
-                             in folder: URL = folder(), otherFolders: [URL] = []) throws -> URL {
+                             in folder: URL = folder(), otherFolders: [URL] = [], currentPins: Set<String> = []) throws -> URL {
         let fm = FileManager.default
-        let existing = index(in: [folder] + otherFolders)[libraryID]
-        let folder = existing?.deletingLastPathComponent() ?? folder
+        let existing = index(in: [folder] + otherFolders, currentPins: currentPins)[libraryID]
+        let folder = existing?.app.deletingLastPathComponent() ?? folder
         var isDirectory: ObjCBool = false
         if folder.standardizedFileURL.path == Self.folder().standardizedFileURL.path {
             try fm.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -127,7 +157,7 @@ public enum MacAppStub {
         }
         let name = appName(for: title)
         var destination = folder.appending(path: "\(name).app", directoryHint: .isDirectory)
-        if let existing { destination = existing }
+        if let existing { destination = existing.app }
         else {
             var n = 2
             while fm.fileExists(atPath: destination.path) || (try? fm.destinationOfSymbolicLink(atPath: destination.path)) != nil {
@@ -151,8 +181,8 @@ public enum MacAppStub {
         else if let cover { try? makeIcon(from: cover, to: contents.appending(path: "Resources/icon.icns")) }
         // Ad-hoc signature: a stable identity for macOS, no certificate needed for a local file.
         _ = try? Shell.run("/usr/bin/codesign", ["--force", "--sign", "-", app.path])
-        if existing != nil {
-            guard Self.libraryID(of: destination) == libraryID else {
+        if let existing {
+            guard Self.libraryID(of: destination) == existing.libraryID else {
                 throw CocoaError(.fileWriteFileExists, userInfo: [NSURLErrorKey: destination])
             }
             _ = try fm.replaceItemAt(destination, withItemAt: app, options: .usingNewMetadataOnly)

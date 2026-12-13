@@ -20,7 +20,7 @@ extension L10n {
         "Choose where Highball creates new Mac shortcuts.": "Choisissez où Highball crée les nouveaux raccourcis Mac.",
         "Update the Mac app": "Mettre à jour l’app Mac",
         "Moves this game's Mac shortcut to the Trash.": "Place le raccourci Mac de ce jeu dans la corbeille.",
-        "Creates a Mac app with this game's icon in the folder set in Highball → Settings → Shortcuts.": "Crée une app Mac avec l’icône du jeu dans le dossier choisi dans Highball → Réglages → Raccourcis.",
+        "Creates a Mac app with this game's icon in your shortcut folder. Open it from the Dock, Spotlight or Launchpad to start the game without opening Highball first.": "Crée une app Mac avec l’icône du jeu dans votre dossier de raccourcis. Ouvrez-la depuis le Dock, Spotlight ou le Launchpad pour lancer le jeu sans ouvrir Highball au préalable.",
         "Game settings": "Réglages du jeu",
         "Keep the %@ fix you applied under Game settings": "Conserver le correctif %@ appliqué dans Réglages du jeu",
         "Leave the optional %@ fix alone; it is under Game settings for when the notes say your Mac needs it": "Laisser le correctif facultatif %@ désactivé ; il se trouve dans Réglages du jeu si les notes indiquent que votre Mac en a besoin",

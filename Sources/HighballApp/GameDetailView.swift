@@ -1155,7 +1155,7 @@ struct GameDetailView: View {
                                     .help(L("Moves this game's Mac shortcut to the Trash."))
                             } else if PlayLink.target(for: item) != nil {
                                 Button(L("Make a Mac app…")) { state.makeMacApp(for: item) }.controlSize(.small)
-                                    .help(L("Creates a Mac app with this game's icon in the folder set in Highball → Settings → Shortcuts."))
+                                    .help(L("Creates a Mac app with this game's icon in your shortcut folder. Open it from the Dock, Spotlight or Launchpad to start the game without opening Highball first."))
                             }
                         }
                         if let log = state.lastLaunchLog(for: item) {

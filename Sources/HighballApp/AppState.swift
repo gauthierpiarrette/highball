@@ -1370,6 +1370,14 @@ final class AppState {
         engines = (try? engineStore.installedEngines()) ?? []
         lsfgShimDirs = Dictionary(engines.compactMap { e in e.resolveLsfgShimDir().map { (e.id, $0) } }, uniquingKeysWith: { a, _ in a })
         bottles = (try? bottleStore.list()) ?? []
+        let pins = Set(bottles.flatMap { bottle in
+            bottle.settings.pins.map { PlayLink.Target.pin(bottle: bottle.name, id: $0.id).libraryID }
+        })
+        if pins != shortcutPins {
+            shortcutPins = pins
+            shortcuts = shortcuts.filter { $0.key == $0.value.libraryID }
+            refreshShortcutIndex()
+        }
         damagedBottles = (try? bottleStore.damaged()) ?? []
         needsOnboarding = engines.isEmpty && homeUnavailable == nil   // an unplugged drive is not a first run
         rosettaInstalled = Self.rosettaWorks()
@@ -2386,15 +2394,19 @@ final class AppState {
             .filter { seen.insert($0.standardizedFileURL.path).inserted }
     }
     private let shortcutQueue = DispatchQueue(label: "app.highball.shortcuts", qos: .userInitiated)
-    private var shortcuts: [String: URL] = [:]
+    private var shortcuts: [String: MacAppStub.Shortcut] = [:]
+    private var shortcutPins: Set<String> = []
+    private var removingShortcuts: Set<URL> = []
 
     init() { refreshShortcutIndex() }
 
-    private func refreshShortcutIndex() {
-        let folders = shortcutFolders
+    func refreshShortcutIndex() {
+        let folders = shortcutFolders, pins = shortcutPins
         shortcutQueue.async {
-            let index = MacAppStub.index(in: folders)
-            DispatchQueue.main.async { self.shortcuts = index }
+            let index = MacAppStub.index(in: folders, currentPins: pins)
+            DispatchQueue.main.async {
+                if self.shortcutPins == pins { self.shortcuts = index }
+            }
         }
     }
 
@@ -2408,7 +2420,8 @@ final class AppState {
     }
 
     func hasMacApp(libraryID: String) -> Bool {
-        shortcuts[libraryID] != nil
+        guard let shortcut = shortcuts[libraryID] else { return false }
+        return !removingShortcuts.contains(shortcut.app)
     }
 
     func makeMacApp(for item: LibraryItem) {
@@ -2419,13 +2432,13 @@ final class AppState {
 
     private func writeMacApp(title: String, target: PlayLink.Target, cover: URL?, icon: URL? = nil) {
         let url = PlayLink.url(for: target, token: PlayLink.token(in: paths))
-        let folder = shortcutFolder, others = Array(shortcutFolders.dropFirst())
+        let folder = shortcutFolder, others = Array(shortcutFolders.dropFirst()), pins = shortcutPins
         shortcutQueue.async {
             do {
                 let app = try MacAppStub.write(title: title, libraryID: target.libraryID, url: url, cover: cover,
-                                               icon: icon, in: folder, otherFolders: others)
+                                               icon: icon, in: folder, otherFolders: others, currentPins: pins)
                 DispatchQueue.main.async {
-                    self.shortcuts[target.libraryID] = app
+                    self.refreshShortcutIndex()
                     self.appendLog("made shortcut at \(app.path)")
                     NSWorkspace.shared.activateFileViewerSelecting([app])
                 }
@@ -2594,17 +2607,21 @@ final class AppState {
         writeMacApp(title: short, target: .launcher(id: id), cover: icon)
     }
 
+    /// Trashes the Mac app for a game or a launcher (issue #97).
     func removeMacApp(libraryID: String) {
-        guard let app = shortcuts[libraryID] else { return }
+        guard let shortcut = shortcuts[libraryID], removingShortcuts.insert(shortcut.app).inserted else { return }
         shortcutQueue.async {
             do {
-                try MacAppStub.remove(libraryID: libraryID, at: app)
+                let removed = try MacAppStub.remove(libraryID: shortcut.libraryID, at: shortcut.app)
                 DispatchQueue.main.async {
-                    self.appendLog("removed shortcut at \(app.path)")
+                    self.shortcuts = self.shortcuts.filter { $0.value.app != shortcut.app }
+                    self.removingShortcuts.remove(shortcut.app)
+                    if removed { self.appendLog("removed shortcut at \(shortcut.app.path)") }
                     self.refreshShortcutIndex()
                 }
             } catch {
                 DispatchQueue.main.async {
+                    self.removingShortcuts.remove(shortcut.app)
                     self.refreshShortcutIndex()
                     self.fail(error)
                 }
