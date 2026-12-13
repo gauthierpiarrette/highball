@@ -52,13 +52,14 @@ public struct SaveBackups: Sendable {
     /// linked folder (gogdl's os.path.isdir and legendary's os.walk follow links). A folder
     /// reached twice through links is walked once. Throws for a folder inside it that can't be
     /// read; one that isn't there holds nothing.
-    static func walk(_ folder: URL) throws -> [URL] {
+    static func walk(_ folder: URL, skipping skip: ((URL) throws -> Bool)? = nil) throws -> [URL] {
         guard FileManager.default.fileExists(atPath: folder.path) else { return [] }
         var files: [URL] = [], walked = Set<String>()
         func walk(_ dir: URL) throws {
             guard walked.insert(dir.resolvingSymlinksInPath().path).inserted else { return }
             for name in try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted() {
                 let item = dir.appending(path: name)
+                if try skip?(item) == true { continue }
                 var isFolder: ObjCBool = false
                 if FileManager.default.fileExists(atPath: item.path, isDirectory: &isFolder), isFolder.boolValue { try walk(item) } else { files.append(item) }
             }
@@ -139,16 +140,122 @@ public struct SaveBackups: Sendable {
         let fingerprint = Self.fingerprint(folder, files: picked)
         if let same = reuse(in: dir, kind: .mac, fingerprint: fingerprint, kept: kept) { return same }
         return try backUp(into: dir, kind: .mac, kept: kept, fingerprint: fingerprint) { partial in
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            // What a link points at, not the link: the tools write through it, so a download
-            // replaces the file it points to. A link to nothing holds nothing to keep.
-            for file in picked {
-                let source = file.resolvingSymlinksInPath()
-                guard FileManager.default.fileExists(atPath: source.path) else { continue }
-                let destination = partial.appending(path: Self.relativePath(file, in: folder))
-                try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try FileManager.default.copyItem(at: source, to: destination)
+            try Self.copy(picked, from: folder, into: partial, skipMissing: true)
+            return nil
+        }
+    }
+
+    private static func copy(_ files: [URL], from folder: URL, into destination: URL, skipMissing: Bool = false, confined: Bool = false) throws {
+        for file in files {
+            // Copy what a link points at: the sync tools write through it, so a download
+            // replaces its target. A dangling link holds nothing for a sync backup to keep.
+            let source = file.resolvingSymlinksInPath()
+            if skipMissing && !FileManager.default.fileExists(atPath: source.path) { continue }
+            if confined {
+                try Task.checkCancellation()
+                // Recheck after the size prompt in case a file was relinked or replaced with a directory.
+                guard source.path.hasPrefix(folder.path + "/"),
+                      try source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                    throw CocoaError(.fileReadUnknown, userInfo: [NSURLErrorKey: file])
+                }
             }
+            let target = destination.appending(path: relativePath(file, in: folder))
+            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if confined { try copyCancellableFile(from: source, to: target) }
+            else { try FileManager.default.copyItem(at: source, to: target) }
+        }
+    }
+
+    /// copyfile preserves file metadata and checks for Stop between data writes,
+    /// including when almost the whole backup is a single file.
+    private static func copyCancellableFile(from source: URL, to target: URL) throws {
+        guard let state = copyfile_state_alloc() else { throw POSIXError(.ENOMEM) }
+        defer { copyfile_state_free(state) }
+        let callback: copyfile_callback_t = { _, stage, _, _, _, _ in
+            stage == COPYFILE_ERR || Task.isCancelled ? COPYFILE_QUIT : COPYFILE_CONTINUE
+        }
+        let pointer = unsafeBitCast(callback, to: UnsafeRawPointer.self)
+        guard copyfile_state_set(state, UInt32(COPYFILE_STATE_STATUS_CB), pointer) == 0,
+              copyfile(source.path, target.path, state, copyfile_flags_t(COPYFILE_ALL | COPYFILE_EXCL)) == 0 else {
+            let code = POSIXErrorCode(rawValue: errno) ?? .EIO
+            try Task.checkCancellation()
+            throw POSIXError(code)
+        }
+    }
+
+    /// Reject either direction of overlap, even when the backup directory is still empty.
+    public func validateManualSource(_ source: URL) throws {
+        let path = source.resolvingSymlinksInPath().standardizedFileURL.path
+        let backups = root.resolvingSymlinksInPath().standardizedFileURL.path
+        if path == "/" || path == backups || backups.hasPrefix(path + "/") {
+            throw HighballError.failed(L10n.translate("This folder contains Highball’s save copies. Choose the game’s save folder."))
+        }
+        if path.hasPrefix(backups + "/") {
+            throw HighballError.failed(L10n.translate("This is inside Highball’s save copies. Choose the game’s save folder."))
+        }
+    }
+
+    public var manualFolder: URL { root.appending(path: "manual", directoryHint: .isDirectory) }
+
+    public struct ManualCopy: Sendable {
+        fileprivate let source: URL
+        fileprivate let files: [URL]
+        public let bytes: Int64
+        public let skippedLinks: Int
+        public var isEmpty: Bool { files.isEmpty }
+        public var needsConfirmation: Bool { bytes >= 1_000_000_000 || skippedLinks > 0 }
+    }
+
+    /// Walk once so the estimate and copy use the same selection. Links outside
+    /// the chosen folder (and dangling links) are omitted from manual copies.
+    public func prepareGameSaveCopy(from source: URL) throws -> ManualCopy {
+        let source = source.resolvingSymlinksInPath().standardizedFileURL
+        try validateManualSource(source)
+        let sourcePath = source.path
+        let fm = FileManager.default
+        var isDirectory: ObjCBool = false
+        guard fm.fileExists(atPath: sourcePath, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw CocoaError(.fileReadNoSuchFile, userInfo: [NSURLErrorKey: source])
+        }
+        var skippedLinks = 0
+        let files = try Self.walk(source) { item in
+            try Task.checkCancellation()
+            guard try item.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == true else { return false }
+            let target = item.resolvingSymlinksInPath()
+            var directory: ObjCBool = false
+            // The real directory is reached by its own name. Following a sibling alias
+            // first could otherwise omit that path, and following cycles duplicates saves.
+            if !target.path.hasPrefix(sourcePath + "/") || !fm.fileExists(atPath: target.path, isDirectory: &directory) || directory.boolValue {
+                skippedLinks += 1
+                return true
+            }
+            return false
+        }
+        var bytes: Int64 = 0
+        for file in files {
+            try Task.checkCancellation()
+            let values = try file.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            guard values.isRegularFile == true, let size = values.fileSize else {
+                throw CocoaError(.fileReadUnknown, userInfo: [NSURLErrorKey: file])
+            }
+            bytes += Int64(size)
+        }
+        return ManualCopy(source: source, files: files, bytes: bytes, skippedLinks: skippedLinks)
+    }
+
+    public func copyGameSaves(_ plan: ManualCopy, title: String) throws -> URL? {
+        guard !plan.isEmpty else { return nil }
+        let manual = SaveBackups(root: manualFolder)
+        return try manual.backUp(into: manual.folder(MacAppStub.appName(for: title), install: plan.source),
+                                 kind: .mac, kept: true) { partial in
+            try Task.checkCancellation()
+            let dir = partial.deletingLastPathComponent()
+            if let free = (try? dir.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage,
+               plan.bytes > free {
+                throw CocoaError(.fileWriteOutOfSpace, userInfo: [NSURLErrorKey: dir])
+            }
+            try Self.copy(plan.files, from: plan.source, into: partial, confined: true)
+            try Task.checkCancellation()
             return nil
         }
     }
