@@ -45,6 +45,26 @@ final class SteamGameIdentityTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: other.path))
     }
 
+    func testIdenticalOrphanMapCanRebuildItsBundleButOtherContentsSurvive() async throws {
+        let identity = SteamGameIdentity()
+        let paths = ["/tmp/Game.exe"]
+        let container = root.appending(path: "steam-42")
+        let map = root.appending(path: "steam-42.paths")
+        try fm.createDirectory(at: container, withIntermediateDirectories: true)
+        try "My notes\n".write(to: map, atomically: true, encoding: .utf8)
+        do {
+            try await identity.publish(appid: 42, name: "Game", paths: paths, root: root, unix: unix)
+            XCTFail("An unrelated file must stay put")
+        } catch { }
+        XCTAssertEqual(try String(contentsOf: map, encoding: .utf8), "My notes\n")
+
+        try "Game.app\n/tmp/Game.exe\n".write(to: map, atomically: true, encoding: .utf8)
+        let inode = try fm.attributesOfItem(atPath: map.path)[.systemFileNumber] as? NSNumber
+        try await identity.publish(appid: 42, name: "Game", paths: paths, root: root, unix: unix)
+        try Shell.run("/usr/bin/codesign", ["--verify", container.appending(path: "Game.app").path])
+        XCTAssertEqual(try fm.attributesOfItem(atPath: map.path)[.systemFileNumber] as? NSNumber, inode)
+    }
+
     func testLegacyUnsignedBundleAndMapAreCleanedButLinksAreNotFollowed() async throws {
         let identity = SteamGameIdentity()
         let contents = root.appending(path: "steam-12/Legacy.app/Contents")

@@ -43,7 +43,11 @@ public actor SteamGameIdentity {
         let map = root.appending(path: key + ".paths")
         let existing = type(of: destination) != nil
         if existing && !owns(destination, appid: appid) { throw CocoaError(.fileWriteFileExists) }
-        if type(of: map) != nil && !ownsMap(appid, root: root) { throw CocoaError(.fileWriteFileExists) }
+        let mapping = ([bundleName] + paths).joined(separator: "\n") + "\n"
+        let sameMap = type(of: map) == .typeRegular && (try? String(contentsOf: map, encoding: .utf8)) == mapping
+        // Finder can remove a bundle while its map survives. Recreate it when the existing map
+        // is exactly what Steam's current appinfo calls for, without replacing that file.
+        if type(of: map) != nil && !sameMap && !ownsMap(appid, root: root) { throw CocoaError(.fileWriteFileExists) }
 
         let source = unix.appending(path: "wine")
         let ntdll = unix.appending(path: "ntdll.so")
@@ -92,7 +96,7 @@ public actor SteamGameIdentity {
                 try fm.moveItem(at: bundle, to: destination)
             }
         }
-        try (([bundleName] + paths).joined(separator: "\n") + "\n").write(to: map, atomically: true, encoding: .utf8)
+        if !sameMap { try mapping.write(to: map, atomically: true, encoding: .utf8) }
         try pruneBundles(appid, container: container, keeping: bundleName)
     }
 
