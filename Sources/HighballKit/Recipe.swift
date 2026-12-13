@@ -187,6 +187,21 @@ public struct Recipe: Codable, Sendable, Identifiable {
         }
     }
 
+    /// The programs of a launcher recipe's pins that aren't in the environment, by file name. An installer's
+    /// exit status alone doesn't say the launcher got installed: Wine reports 0 for an installer
+    /// whose environment was stopped from Highball, so the recipe was recorded, and the launcher's
+    /// tile said Open over a client that wasn't there and never offered the installer again
+    /// (highball#861, the EA app). Links a Windows installer made are followed (the EA app's
+    /// EA Desktop\EA Desktop, see `Pin.executableURL`). Game and tweak recipes pin programs their
+    /// installer doesn't make, so only launchers with an installer step are checked.
+    public func missingLauncherPrograms(driveC: URL) -> [String] {
+        guard kind == .launcher, steps.contains(where: { if case .installer = $0 { return true } else { return false } }) else { return [] }
+        return steps.compactMap { step in
+            guard case let .pin(p) = step else { return nil }
+            return FileManager.default.fileExists(atPath: p.executableURL(driveC: driveC).path) ? nil : (p.path as NSString).lastPathComponent
+        }
+    }
+
     /// Where a `file` or `copy` step's file goes. Steps name it under drive C, and a step for a
     /// Steam game names the game's folder in the environment's own library
     /// ("Program Files (x86)/Steam/steamapps/common/Portal 2/portal2/cfg/autoexec.cfg"). Steam
@@ -210,6 +225,25 @@ public struct Recipe: Codable, Sendable, Identifiable {
               library.standardizedFileURL.path != driveC.appending(path: steam).standardizedFileURL.path,
               FileManager.default.fileExists(atPath: folder.path) else { return standard }
         return folder.appending(path: parts[1])
+    }
+
+    /// A registry value named after a file in a Steam game's folder, such as a DllOverrides entry
+    /// that turns off one copy of a DLL by its full path (`C:\Program Files (x86)\Steam\steamapps\common\
+    /// <game>\12on7\d3d12` = ""), names the game's folder in another Steam library when its manifest
+    /// puts it there, as `target(of:)` does for files: Steam starts the game from that library's
+    /// Windows path (`D:\SteamLibrary`), and Wine matches an override against the path a program
+    /// loads. Every other name is left as the step wrote it.
+    public static func registryName(_ name: String, bottleURL: URL, steamGames: [SteamGame]) -> String {
+        let common = #"C:\Program Files (x86)\Steam\steamapps\common\"#
+        guard name.count > common.count, name.prefix(common.count).caseInsensitiveCompare(common) == .orderedSame else { return name }
+        let rest = name.dropFirst(common.count)
+        guard let slash = rest.firstIndex(of: "\\") else { return name }
+        let installdir = String(rest[..<slash])
+        guard installdir != "..", !rest.split(separator: "\\").contains(where: { $0 == ".." }),
+              let game = steamGames.first(where: { $0.installdir.caseInsensitiveCompare(installdir) == .orderedSame }),
+              let library = game.libraryRoot,
+              let windows = SteamLibrary.windowsLibraryPath(of: library, bottleURL: bottleURL) else { return name }
+        return windows + #"\steamapps\common\"# + rest
     }
 
     /// True when applying the recipe changes what a launch inherits: the renderer, the sync
@@ -549,9 +583,14 @@ public struct RecipeRunner: Sendable {
         // A route's mode is the environment's own, or the row's mode for the game's other route would replace it at
         // every launch (D3DMetal, which the native arm64 line does not have).
         if recipe.isPreviewRoute { bottle.settings.rendererExplicit = true }
-        // Read once, for the file and copy steps of a game installed in another Steam library.
+        // Read once, for the file and copy steps of a game installed in another Steam library, and the
+        // registry values named after a file in its folder.
         let steamGames = recipe.steps.contains {
-            switch $0 { case .file, .copy: return true; default: return false }
+            switch $0 {
+            case .file, .copy: return true
+            case let .registry(_, name, _, _): return name.lowercased().contains(#"\steamapps\common\"#)
+            default: return false
+            }
         } ? SteamLibrary.games(in: bottle) : []
         for (i, step) in recipe.steps.enumerated() {
             // The app parses these two lines into its progress display (#31): the step line
@@ -632,7 +671,9 @@ public struct RecipeRunner: Sendable {
                     log?("[\(recipe.id)] \(label) exited with \(result.exitStatus)\(WineRunner.exitCodeNote(for: result.exitStatus)) — treating as done")
                 }
             case let .registry(key, name, type, data):
-                try await runner.regAdd(key: key, name: name, type: type, data: data)
+                let named = Recipe.registryName(name, bottleURL: bottle.url, steamGames: steamGames)
+                if named != name { log?("[\(recipe.id)] \(named) names the game's folder in another Steam library") }
+                try await runner.regAdd(key: key, name: named, type: type, data: data)
             case let .winetricks(verbs, _):
                 guard let wt = engine.winetricks else { throw HighballError.missing("winetricks in engine \(engine.id)") }
                 // winetricks ends its verbs with `wineserver -w`, which waits for every Windows program in the
@@ -732,6 +773,9 @@ public struct RecipeRunner: Sendable {
                 if bottle.settings.fpsCap == 0 { bottle.settings.fpsCap = n }
             }
         }
+        if let missing = recipe.missingLauncherPrograms(driveC: bottle.driveC).first {
+            throw HighballError.failed("\(recipe.title) wasn't installed. Its installer ended without putting \(missing) in the environment. Its log is in Highball's logs folder.")
+        }
         if !bottle.settings.recipes.contains(recipe.id) { bottle.settings.recipes.append(recipe.id) }
         try bottle.save()
         return notes
@@ -740,7 +784,7 @@ public struct RecipeRunner: Sendable {
 
     private func downloadUnverified(_ url: URL) async throws -> URL {
         try paths.ensure()
-        let dest = paths.downloads.appending(path: url.lastPathComponent)
+        let dest = try store.downloadFile(for: url)
         // Same stall protection as engine downloads: URLSession.shared's 7-day resource timeout
         // let a dead CDN connection hang a recipe forever (GOG installer, 2026-08-25).
         let cfg = URLSessionConfiguration.ephemeral

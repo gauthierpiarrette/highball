@@ -43,7 +43,7 @@ public struct EpicStore: Sendable {
     func capture(_ args: [String]) throws -> String { try captureWithLog(args).out }
 
     /// legendary's output and its log (stderr), where its warnings appear, such as a missing asset.
-    func captureWithLog(_ args: [String]) throws -> (out: String, log: String) {
+    func captureWithLog(_ args: [String], control: LegendaryControl? = nil, timeout: TimeInterval? = nil) throws -> (out: String, log: String) {
         let p = Process()
         p.executableURL = binary
         p.arguments = args
@@ -52,9 +52,15 @@ public struct EpicStore: Sendable {
         p.standardOutput = out
         p.standardError = err
         try p.run()
+        control?.started(p)
+        let expired = Collector()
+        let deadline = DispatchWorkItem { expired.append("timeout"); control?.stop() }
+        if let timeout, control != nil { DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline) }
+        defer { deadline.cancel() }
         let data = out.fileHandleForReading.readDataToEndOfFile()
         let errData = err.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
+        guard expired.lines.isEmpty else { throw HighballError.failed("Epic's update check timed out. You can play the installed version or try again.") }
         guard p.terminationStatus == 0 else {
             throw HighballError.processFailed(command: "legendary " + args.joined(separator: " "),
                                               status: p.terminationStatus,
@@ -177,6 +183,10 @@ public struct EpicStore: Sendable {
     public struct InstalledGame: Codable, Sendable {
         public let app_name: String
         public let install_path: String?
+        public var version: String? = nil
+        public var needs_verification: Bool? = nil
+        /// The selected manifest components, including the empty tag for required files.
+        public var install_tags: [String]? = nil
         /// legendary's record of the installed size, in bytes.
         public var install_size: Int64? = nil
         /// Where the game keeps the saves legendary syncs, once it has resolved it (EpicSaves).

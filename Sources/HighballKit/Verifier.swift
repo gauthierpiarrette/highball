@@ -45,7 +45,7 @@ public struct Verifier {
         // Wine processes show Windows-style command lines (backslashes); cover both separators.
         let markers = ["steamapps/common/\(game.installdir)/", "steamapps\\common\\\(game.installdir)\\"]
         func gameAlive() -> Bool {
-            guard let ps = try? Shell.capture("/bin/ps", ["axww"]) else { return false }
+            let ps = SessionWatch.currentProcessList()
             return markers.contains { ps.contains($0) }
         }
         // Keep the display awake for the whole observation (screenshots of a sleeping display are black).

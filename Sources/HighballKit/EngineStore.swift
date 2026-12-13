@@ -289,6 +289,7 @@ public struct EngineStore: Sendable {
             var changed = false
             if m.direct3D9 == nil, let d9 = fact.direct3D9 { m.direct3D9 = d9; changed = true }
             if m.appDefaults == nil, let defaults = fact.appDefaults { m.appDefaults = defaults; changed = true }
+            if m.rendererAppDefaults == nil, let defaults = fact.rendererAppDefaults { m.rendererAppDefaults = defaults; changed = true }
             guard changed else { continue }
             if (try? m.save(to: engine.root.appending(path: "manifest.json"))) != nil { updated.append(engine.id) }
         }
@@ -305,6 +306,7 @@ public struct EngineStore: Sendable {
         includeOptional: Bool = true,
         progress: DownloadProgress? = nil
     ) async throws -> InstalledEngine {
+        try manifest.validate()
         try paths.ensure()
         // An engine measured only on a newer macOS is neither offered nor installed on an older one (highball#85).
         // The engine picker and the updates filtered on it, but Play's engine ask could still install one: the arm64
@@ -350,12 +352,10 @@ public struct EngineStore: Sendable {
         // unpacked short (a full disk, a file the archive lacks) used to install all the same and
         // fail every launch afterwards (highball#118). The archive was checksummed, so the fault
         // is local; the staging tree goes and the next attempt starts over.
-        if manifest.components["wine"] != nil {
-            let missing = InstalledEngine(manifest: saved, root: staging).missingFiles
-            if !missing.isEmpty {
-                try? FileManager.default.removeItem(at: staging)
-                throw HighballError.failed("The engine unpacked incomplete, \(missing.joined(separator: ", ")) missing. Check the free space on this disk and try again.")
-            }
+        let missing = InstalledEngine(manifest: saved, root: staging).missingFiles
+        if !missing.isEmpty {
+            try? FileManager.default.removeItem(at: staging)
+            throw HighballError.failed("The engine unpacked incomplete, \(missing.joined(separator: ", ")) missing. Check the free space on this disk and try again.")
         }
         try? FileManager.default.removeItem(at: root)
         try FileManager.default.moveItem(at: staging, to: root)
@@ -391,7 +391,7 @@ public struct EngineStore: Sendable {
             }
             return component.url
         }
-        let dest = paths.downloads.appending(path: component.url.lastPathComponent)
+        let dest = try downloadFile(for: component.url)
         if FileManager.default.fileExists(atPath: dest.path), try sha256(of: dest) == component.sha256.lowercased() {
             return dest
         }
@@ -441,6 +441,18 @@ public struct EngineStore: Sendable {
         }
         progress?(name, expected > 0 ? expected : 1, expected > 0 ? expected : 1)
         return dest
+    }
+
+    /// Where a download from `url` lands: `downloads/<its file name>`. The file there is replaced
+    /// once the download finishes, so a URL whose path does not end in a file name is refused:
+    /// "https://host/" named the downloads folder itself and "https://host/a/.." named Highball's
+    /// home, and a recipe with either would have deleted it.
+    public func downloadFile(for url: URL) throws -> URL {
+        let name = url.lastPathComponent
+        guard !name.isEmpty, !["/", ".", ".."].contains(name), !name.contains("/") else {
+            throw HighballError.invalid("\(url.absoluteString) does not end in a file name to download")
+        }
+        return paths.downloads.appending(path: name, directoryHint: .notDirectory)
     }
 
     /// One attempt: append to `partial` from its current size when the server honours the range,

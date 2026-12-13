@@ -10,33 +10,32 @@ VERSION="${2:-0.0.0-dev}"
 FEED_URL="https://raw.githubusercontent.com/gauthierpiarrette/highball/main/appcast.xml"
 ED_PUBLIC_KEY="lntI8A+HC5Wo6xb4dZNQ6IYteI771cNybU8XNXmvMd8="
 
-# A duplicate key in L10n's dictionary literal crashes the app at launch (2026-09-15); refuse to build one.
-python3 - <<'PY' || exit 1
-import re, collections
-keys = re.findall(r'^\s*"((?:[^"\\]|\\.)*)"\s*:\s*"', open("Sources/HighballApp/L10n.swift").read(), re.M)
-dups = [k for k, c in collections.Counter(keys).items() if c > 1]
-if dups: print("error: duplicate L10n keys:", dups); raise SystemExit(1)
-# English is the source language and French is the one translation kept complete; a string
-# without a French line shows English on a French Mac (L() falls back), which is fine for a
-# contributor's change, so this warns rather than refusing (2026-09-17). Translations are
-# optional for contributors; the maintainer fills the French in before a release.
-import glob
-used = set()
-for f in glob.glob("Sources/HighballApp/*.swift"):
-    if f.endswith("L10n.swift"): continue
-    used |= set(re.findall(r'\bL\("((?:[^"\\]|\\.)*)"\)', open(f).read()))
-missing = sorted(used - set(keys))
-if missing: print(f"warning: {len(missing)} L() strings without a French line (English shows instead):", missing)
-PY
+# Check each dictionary separately, including formatting and newline integrity.
+python3 Scripts/audit-localization.py
 # SwiftPM's Bundle.module accessor looks for the resource bundle next to the executable or at the
 # absolute build path of the machine that compiled it, never under Contents/Resources, so an app
 # that reads it runs on the builder's Mac and crashes at launch everywhere else (PR #230,
 # 2026-10-01). App resources go through Bundle.main, from the files this script copies.
 if grep -rq "Bundle\.module" Sources/HighballApp; then echo "error: Sources/HighballApp reads Bundle.module; use Bundle.main and copy the file here" >&2; exit 1; fi
-swift build -c "$CONFIG" --product HighballApp
+# The SDK goes into the link by hand. SwiftPM 6.4's Swift Build links without an SDK version, so the
+# binary recorded its deployment target (14.0) as its SDK, and macOS 26 and later drew the whole app
+# in their compatibility look: a separate solid toolbar instead of the one that sits on the library
+# (highball#834). Every build made on this Mac since 0.10.27 was like that; 0.10.23, built on the M4,
+# recorded 26.5. Measured 2026-12-04 with Xcode 27.2: a bare SwiftPM package records sdk 14.0, swiftc
+# alone records 27.2, and these flags give SwiftPM's build 27.2.
+SDK_VERSION=$(xcrun --show-sdk-version)
+swift build -c "$CONFIG" --product HighballApp \
+  -Xlinker -platform_version -Xlinker macos -Xlinker 14.0 -Xlinker "$SDK_VERSION"
 APP=dist/Highball.app
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
-cp ".build/$CONFIG/HighballApp" "$APP/Contents/MacOS/Highball"
+BIN_DIR=$(swift build -c "$CONFIG" --show-bin-path)
+cp "$BIN_DIR/HighballApp" "$APP/Contents/MacOS/Highball"
+# A release that records an SDK older than 26 looks like a different app on macOS 26 and later.
+LINKED_SDK=$(otool -l "$APP/Contents/MacOS/Highball" | awk '/LC_BUILD_VERSION/{f=1} f && $1=="sdk"{print $2; exit}')
+echo "linked SDK: ${LINKED_SDK:-none} (Xcode SDK $SDK_VERSION)"
+if [ "$CONFIG" = release ] && [ "${LINKED_SDK%%.*}" -lt 26 ] 2>/dev/null; then
+  echo "error: the app records SDK $LINKED_SDK; macOS 26 and later would draw it in their compatibility look" >&2; exit 1
+fi
 
 # Sparkle framework (SwiftPM artifact) — embedded, rpath is baked into the binary.
 SPARKLE_FW=$(ls -d .build/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-*/Sparkle.framework | head -1)

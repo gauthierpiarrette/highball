@@ -40,6 +40,12 @@ Or with Homebrew:
 brew install --cask highball
 ```
 
+Epic games check for updates through Legendary before Play. When an update is available,
+choose **Update and Play**, **Play without updating**, or **Cancel**. Updates show progress
+and can be stopped; an interrupted update must finish before the game can start. You can
+also skip an in-progress check. Checks time out after 10 seconds, and offline launches skip
+the check and cloud saves and use Legendary's offline mode where the game permits it.
+
 Not sure it'll run your game? **[Check the compatibility database →](https://gethighball.com/database/)**
 
 > **Beta, working end to end:** one-button setup → Steam login → game, with the graphics
@@ -85,14 +91,19 @@ unpacks its own ~235 MB client. Under Rosetta that can take 15 to 25 minutes; th
 bottom of the window shows the step, the elapsed time and the range it usually takes. Let it
 finish. If it stalls, relaunch and it resumes.
 
-Everything lives in `~/Library/Application Support/Highball/`. Nothing touches `/usr` or
-`/Library`; deleting that folder is a full uninstall.
+To uninstall, remove Highball.app and `~/Library/Application Support/Highball/`.
+If you set up the CLI in Settings, remove `~/.local/bin/highball` and the Highball block
+in `~/.zprofile` if present.
 
 ⌘C / ⌘V / ⌘A work inside Windows apps — the Command keys are mapped to Ctrl, and Option to
 Alt so Alt-based game bindings keep working. Turn it off per environment (Settings, then
 Environments) for Wine's default, where Command acts as Alt.
 
 <details><summary>Prefer the terminal? The CLI does everything the app does.</summary>
+
+In Highball.app, choose **Settings → Troubleshooting → Install Command-Line Tool** to create
+`~/.local/bin/highball`. Choose **Add to Terminal PATH…** to enable `highball` in new zsh login shells.
+You can also build the standalone CLI from source.
 
 ```sh
 git clone https://github.com/gauthierpiarrette/highball && cd highball        # the app + CLI
@@ -134,16 +145,22 @@ archived in 2025. Highball is built to avoid the ways these tools tend to die:
   [CrossOver](https://www.codeweavers.com/crossover): it's the paid, supported option, and
   it funds most of Wine's Mac work.
 
-## Architecture in one paragraph
+## Architecture
 
-`highball` (CLI) and the app are thin views over **HighballKit**: an *engine* is a
-manifest-defined bundle (Wine + runtime dylibs + renderer overlays) laid out under
-`engines/<id>`; a *bottle* is a `WINEPREFIX` plus `bottle.json`; renderers (WineD3D /
+`highball` (CLI) and the app are thin views over **HighballKit**: an *engine* is an
+identified, architecture-specific Wine runtime assembled from checksum-pinned manifest
+components under `engines/<id>`; a *bottle* is a `WINEPREFIX` plus `bottle.json`; renderers (WineD3D /
 DXMT / D3DMetal / DXVK) are directory overlays selected per launch via
 `WINEDLLPATH_PREPEND`; *recipes* are declarative JSON steps (installer, registry,
 winetricks, sync, renderer, pin, copy, file, note) applied to a bottle. D3DMetal is gated behind
 explicit acceptance of Apple's Game Porting Toolkit license and is never redistributed in
 this repository.
+
+An engine includes a required Wine core and may bundle its supporting libraries and renderer
+overlays together or as separate components. Both app and CLI installs validate the same
+[engine contract](docs/engine-manifest.md), verify component checksums, and check essential
+Wine files before committing the install. The [v0 JSON Schema](schemas/engine-manifest-v0.schema.json)
+describes the format; descriptive metadata such as `layout` and `verified` is informational.
 
 ## Contributing
 

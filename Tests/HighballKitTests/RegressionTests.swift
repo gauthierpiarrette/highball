@@ -2,7 +2,7 @@ import XCTest
 @testable import HighballKit
 
 /// Tripwires for bugs that shipped once and must not ship twice.
-final class RegressionTests: XCTestCase {
+final class RegressionTests: EnglishCopyTestCase {
 
     /// DXVK async was on for every game from 0.3.0, not because anyone chose it but because it
     /// was the default. It skips draws while a pipeline compiles, upstream refuses to ship it,
@@ -701,6 +701,44 @@ extension RegressionTests {
         var st = stat(); XCTAssertEqual(stat(prefix.path, &st), 0)
         XCTAssertEqual(ProcessTable.serverDirectory(forPrefix: prefix)?.lastPathComponent,
                        "server-\(String(UInt64(st.st_dev), radix: 16))-\(String(st.st_ino, radix: 16))")
+    }
+
+    func testRunningSteamPrefixesDistinguishesTwoClients() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "hb-clients-\(UUID().uuidString)")
+        let first = root.appending(path: "first"), second = root.appending(path: "second")
+        for prefix in [first, second] {
+            try FileManager.default.createDirectory(at: prefix, withIntermediateDirectories: true)
+        }
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // A platform binary hides WINEPREFIX. Re-sign the sleeper so the poll sees it as it sees Wine.
+        let sleeper = root.appending(path: "steam.exe")
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/sleep"), to: sleeper)
+        try Shell.run("/usr/bin/codesign", ["--force", "--sign", "-", sleeper.path])
+        func startClient(prefix: URL, workingIn directory: URL) throws -> Process {
+            let client = Process()
+            client.executableURL = sleeper
+            client.arguments = ["60"]
+            client.environment = ["WINEPREFIX": prefix.path]
+            client.currentDirectoryURL = directory
+            try client.run()
+            usleep(200_000)
+            guard client.isRunning else { throw XCTSkip("the re-signed copy of sleep does not run on this host") }
+            return client
+        }
+
+        let a = try startClient(prefix: first, workingIn: second)
+        defer { if a.isRunning { a.terminate() }; a.waitUntilExit() }
+        let prefixes = [first, second]
+        XCTAssertEqual(WineRunner.runningSteamPrefixes(in: prefixes), [first])
+
+        let b = try startClient(prefix: second, workingIn: first)
+        defer { if b.isRunning { b.terminate() }; b.waitUntilExit() }
+        XCTAssertEqual(WineRunner.runningSteamPrefixes(in: prefixes), Set(prefixes))
+
+        a.terminate()
+        a.waitUntilExit()
+        XCTAssertEqual(WineRunner.runningSteamPrefixes(in: prefixes), [second])
     }
 
     // Wine fixes the sync mode when a prefix's wineserver starts, and a client started with a
@@ -1424,7 +1462,7 @@ extension RegressionTests {
         XCTAssertEqual(MacAppStub.appName(for: "Half-Life: Alyx"), "Half-Life Alyx")
         XCTAssertEqual(MacAppStub.appName(for: "  "), "Highball game")
         XCTAssertEqual(MacAppStub.bundleID(for: "steam:620"), "app.highball.stub.steam-620")
-        XCTAssertTrue(MacAppStub.launchScript(url: u).contains("/usr/bin/open -g \"highball://play/steam/620?t=abc\""), "stubs open the link without bringing Highball forward (issue #53)")
+        XCTAssertTrue(MacAppStub.launchScript(url: u).contains("/usr/bin/open -g 'highball://play/steam/620?t=abc'"), "stubs open the link without bringing Highball forward (issue #53)")
         XCTAssertTrue(MacAppStub.infoPlist(appName: "Portal 2", bundleID: "x").contains("<key>LSUIElement</key><true/>"), "no Dock icon of its own, no window")
     }
 

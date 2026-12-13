@@ -1,9 +1,11 @@
 import CryptoKit
 import Foundation
 
-/// An engine manifest describes every binary Gin downloads to assemble one engine.
-/// Gin ships manifests, never binaries. See `spike/engine-manifest.json` for the
-/// first real one.
+/// An identified, architecture-specific Wine runtime assembled from checksum-pinned
+/// components. The required Wine core lives in `engine/`; supporting libraries,
+/// renderer overlays, patches and tools can come from additional components.
+/// Decoding preserves readability of older installs; `validate()` checks installability.
+/// See `docs/engine-manifest.md` and `schemas/engine-manifest-v0.schema.json`.
 public struct EngineManifest: Codable, Sendable, Identifiable {
     public struct Extract: Codable, Sendable {
         /// Path inside the archive to take (e.g. `Template-1.0.11.app/Contents/Frameworks`).
@@ -109,6 +111,11 @@ public struct EngineManifest: Codable, Sendable, Identifiable {
     public var nativeGameIdentity: Bool?
     /// This engine supports native window controls and optional free cursor in windowed mode.
     public var nativeGameWindow: Bool?
+    /// `appDefaults` for launches in one renderer mode, keyed by the mode's raw value. A value here
+    /// replaces the engine's value of the same name for that mode. First use: Steam's browser gets
+    /// --in-process-gpu under D3DMetal and DXMT, whose overlay stays hidden on macOS 27 without it;
+    /// under DXVK the flag makes Steam's window flicker (highball#743).
+    public var rendererAppDefaults: [String: [String: [String: String]]]?
     public var components: [String: Component]
     public var baseEnv: [String: String]?
     /// License ids that gate optional renderers (e.g. `apple-gptk-license-2023-08-17` → d3dmetal).
@@ -190,6 +197,16 @@ public struct EngineManifest: Codable, Sendable, Identifiable {
         guard let l = line(of: current), l == line(of: id),
               let c = revision(of: current), let w = revision(of: id) else { return false }
         return c >= w
+    }
+
+    /// The registry values a launch in `renderer` gets: `appDefaults` with that mode's
+    /// `rendererAppDefaults` on top.
+    public func appDefaults(for renderer: Renderer) -> [String: [String: String]] {
+        var defaults = appDefaults ?? [:]
+        for (exe, values) in rendererAppDefaults?[renderer.rawValue] ?? [:] {
+            defaults[exe, default: [:]].merge(values) { $1 }
+        }
+        return defaults
     }
 
     /// True when a bottle on `current` already has everything `wanted` would bring: the same

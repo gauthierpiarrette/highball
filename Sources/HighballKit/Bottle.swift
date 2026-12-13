@@ -183,20 +183,39 @@ public enum Renderer: String, Codable, CaseIterable, Sendable {
         case available
         case needsLicence(String)
         case notShipped
+        /// The engine has it, but this Mac's macOS is older than the mode needs.
+        case needsMacOS(Int)
     }
 
-    public func availability(in engine: InstalledEngine) -> Availability {
+    /// The macOS major version a mode needs, where it needs more than Highball itself (macOS 14).
+    /// Every DXMT build Highball has shipped, from the Wine 10 r19 engine to Wine 11 r35, carries a
+    /// built-in shader library compiled for macOS 15 (Metal language 3.2) next to its macOS 14 one,
+    /// and on macOS 14 Metal refuses those shaders ("language version 3.2 which is incompatible with
+    /// this OS", cs_clear_buffer_uint), so games drew nothing but the cursor (highball#584, Palia on
+    /// an M2 Pro). Below it DXMT counts as unavailable, so a new environment starts on DXVK, a
+    /// setting falls back with a note, and Play says why.
+    public static let minimumMacOS: [Renderer: Int] = [.dxmt: 15]
+
+    /// This Mac's macOS major version.
+    public static var hostMacOSMajor: Int { ProcessInfo.processInfo.operatingSystemVersion.majorVersion }
+
+    public func availability(in engine: InstalledEngine, macOSMajor: Int = Renderer.hostMacOSMajor) -> Availability {
         if self == .wined3d { return .available }
-        if engine.rendererDir(rawValue) != nil { return .available }
+        if engine.rendererDir(rawValue) != nil {
+            if let floor = Self.minimumMacOS[self], macOSMajor < floor { return .needsMacOS(floor) }
+            return .available
+        }
         if let gate = EngineManifest.gatedRenderers[rawValue], engine.ships(rawValue) { return .needsLicence(gate) }
         return .notShipped
     }
 
     /// One sentence for a person: what stops this renderer in `engine` and what to do. Nil when it runs.
-    public func unavailableReason(in engine: InstalledEngine) -> String? {
+    public func unavailableReason(in engine: InstalledEngine, macOSMajor: Int = Renderer.hostMacOSMajor) -> String? {
         let name = Self.displayName(self)
-        switch availability(in: engine) {
+        switch availability(in: engine, macOSMajor: macOSMajor) {
         case .available: return nil
+        case let .needsMacOS(floor):
+            return "\(name) needs macOS \(floor) or later, and this Mac runs macOS \(macOSMajor). Update macOS, or choose another graphics mode."
         case .needsLicence:
             return "\(name) is in engine \(engine.id), but Apple's licence has not been accepted for that engine. Accept it in the environment's settings (Graphics → Review licence…), or choose another graphics mode."
         case .notShipped:
@@ -209,15 +228,15 @@ public enum Renderer: String, Codable, CaseIterable, Sendable {
     public static let fallbackOrder: [Renderer] = [.dxmt, .dxvk, .wined3d]
 
     /// The best renderer `engine` can run in place of `wanted`. Never `wanted` itself.
-    public static func fallback(for wanted: Renderer, in engine: InstalledEngine) -> Renderer {
-        fallbackOrder.first { $0 != wanted && $0.availability(in: engine) == .available } ?? .wined3d
+    public static func fallback(for wanted: Renderer, in engine: InstalledEngine, macOSMajor: Int = Renderer.hostMacOSMajor) -> Renderer {
+        fallbackOrder.first { $0 != wanted && $0.availability(in: engine, macOSMajor: macOSMajor) == .available } ?? .wined3d
     }
 
     /// The mode a new environment starts on: the first in `fallbackOrder` this engine can run.
     /// DXMT on every Intel engine, as before; DXVK on an engine without DXMT (the arm64 line),
     /// rather than a DXMT setting that would degrade at every launch.
-    public static func defaultMode(for engine: InstalledEngine) -> Renderer {
-        fallbackOrder.first { $0.availability(in: engine) == .available } ?? .wined3d
+    public static func defaultMode(for engine: InstalledEngine, macOSMajor: Int = Renderer.hostMacOSMajor) -> Renderer {
+        fallbackOrder.first { $0.availability(in: engine, macOSMajor: macOSMajor) == .available } ?? .wined3d
     }
 
     public static func displayName(_ r: Renderer) -> String {
@@ -271,6 +290,11 @@ public struct Pin: Codable, Sendable, Identifiable, Hashable {
     public init(name: String, path: String, arguments: [String] = [], environment: [String: String] = [:], renderer: Renderer? = nil) {
         self.name = name; self.path = path; self.arguments = arguments; self.environment = environment; self.renderer = renderer
     }
+
+    /// Whether the program lives on the Mac outside its environment (an absolute path, which Wine
+    /// reaches through its Z: drive). Only such a program can move to another environment, since one
+    /// inside has its files in this environment's drive (highball#753).
+    public var isOutsideEnvironment: Bool { path.hasPrefix("/") }
 
     /// This pin as one Play of it runs: the mode Play chose for the program (its page's Mode for
     /// this game, a Direct3D 12 take-over, a mode the engine lacks swapped for one it has) replaces
@@ -567,7 +591,7 @@ public struct BottleSettings: Codable, Sendable {
     }
 
     /// Legacy key for migrating pre-dpiScale bottles that stored `retinaMode`.
-    private enum LegacyCodingKeys: String, CodingKey { case retinaMode }
+    fileprivate enum LegacyCodingKeys: String, CodingKey { case retinaMode }
 }
 
 public struct Bottle: Sendable {
@@ -583,17 +607,36 @@ public struct Bottle: Sendable {
         self.settings = settings
     }
 
-    public static func load(_ url: URL) throws -> Bottle {
+    private static func readableSettingsURL(in url: URL) -> URL {
         let modern = url.appending(path: "bottle.json")
-        let legacy = url.appending(path: "gin.json")
-        let file = FileManager.default.fileExists(atPath: modern.path) ? modern : legacy
-        let data = try Data(contentsOf: file)
+        return FileManager.default.fileExists(atPath: modern.path) ? modern : url.appending(path: "gin.json")
+    }
+
+    public static func load(_ url: URL) throws -> Bottle {
+        let data = try Data(contentsOf: readableSettingsURL(in: url))
         let settings = try JSONDecoder.highball.decode(BottleSettings.self, from: data)
         return Bottle(url: url, settings: settings)
     }
 
     public func save() throws {
-        try JSONEncoder.highball.encode(settings).write(to: settingsURL, options: .atomic)
+        var data = try JSONEncoder.highball.encode(settings)
+        let source = Self.readableSettingsURL(in: url)
+        if FileManager.default.fileExists(atPath: source.path) {
+            guard let previous = try JSONSerialization.jsonObject(with: Data(contentsOf: source)) as? [String: Any] else {
+                throw HighballError.invalid("Expected a JSON object in \(source.lastPathComponent)")
+            }
+            // Carry over only keys this version doesn't own. A cleared optional or migrated key stays gone.
+            let extra = previous.filter { BottleSettings.CodingKeys(rawValue: $0.key) == nil &&
+                BottleSettings.LegacyCodingKeys(rawValue: $0.key) == nil }
+            if !extra.isEmpty {
+                guard var current = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    throw HighballError.invalid("Expected bottle settings to encode as a JSON object")
+                }
+                current.merge(extra) { known, _ in known }
+                data = try JSONSerialization.data(withJSONObject: current, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+            }
+        }
+        try data.write(to: settingsURL, options: .atomic)
     }
 
     /// Environment for running something in this bottle: engine base + bottle settings + renderer + extras.
@@ -932,8 +975,16 @@ public struct Bottle: Sendable {
             env["ROSETTA_X87_PATH"] = sidecar.path
         }
         // A recipe's value can depend on this Mac (a video memory budget from its memory), and an engine's or a recipe's
-        // on this environment (a driver's shader cache kept inside it, and gone with it).
-        return env.mapValues { MacVariables.expand($0).replacingOccurrences(of: "${environment}", with: url.path) }
+        // on this environment (a driver's shader cache kept inside it, and gone with it). A recipe can also name a file
+        // of the environment's engine with ${frameworks} and ${renderers}, as a manifest's baseEnv does: Diablo II:
+        // Resurrected needs Wine to load D3DMetal's libd3dshared.dylib (highball#371), which sits in each engine's own
+        // folder.
+        let frameworks = engine.frameworksDir.path, renderers = engine.renderersDir.path
+        return env.mapValues {
+            MacVariables.expand($0).replacingOccurrences(of: "${environment}", with: url.path)
+                .replacingOccurrences(of: "${frameworks}", with: frameworks)
+                .replacingOccurrences(of: "${renderers}", with: renderers)
+        }
     }
 
     /// The renderer-specific bridge files that make the DLSS switch actionable in this engine.

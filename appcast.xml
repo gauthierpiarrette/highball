@@ -5,6 +5,37 @@
     <link>https://github.com/gauthierpiarrette/highball</link>
     <description>Run Windows games on Apple Silicon.</description>
     <item>
+      <title>Highball 0.10.31</title>
+      <description><![CDATA[Setup works again for new players. Highball downloads its engine files from its own mirror.]]></description>
+      <pubDate>Fri, 11 Dec 2026 16:05:28 +0100</pubDate>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <enclosure url="https://github.com/gauthierpiarrette/highball/releases/download/v0.10.31/Highball-0.10.31.zip" sparkle:version="0.10.31" sparkle:shortVersionString="0.10.31" sparkle:edSignature="0ZZjgSsNKBIW3WZvG7OESgtjMnwhidbuLRQ8eLi6GVg1W6M1IoY5HSzb0GAnrs0KI4quAqtT0gLuoc+Q5GT6Ag==" length="10824250" type="application/octet-stream"/>
+    </item>
+    <item>
+      <title>Highball 0.10.30</title>
+      <description><![CDATA[Steam's window draws on the Wine 11 engines in every mode, Epic games keep their cloud saves on the Mac version too, and Mac games get a Quit button.]]></description>
+      <pubDate>Tue, 08 Dec 2026 14:36:40 +0100</pubDate>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:channel>beta</sparkle:channel>
+      <enclosure url="https://github.com/gauthierpiarrette/highball/releases/download/v0.10.30/Highball-0.10.30.zip" sparkle:version="0.10.30" sparkle:shortVersionString="0.10.30" sparkle:edSignature="r51CgsD9lAZ9NqCwp64xO6IgwVinZZaSYNxElmYLoIac1XwC9qECPUIctqbR/cbFzcAOOrYCMzzsYLG7m9nRDA==" length="10063858" type="application/octet-stream"/>
+    </item>
+    <item>
+      <title>Highball 0.10.29</title>
+      <description><![CDATA[Diablo II: Resurrected plays, programs move between environments, Simplified Chinese, and new fixes for Tale of Wuxia, Assassin's Creed, RollerCoaster Tycoon 3 and Fort Solis]]></description>
+      <pubDate>Tue, 24 Nov 2026 01:30:33 +0100</pubDate>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:phasedRolloutInterval>86400</sparkle:phasedRolloutInterval>
+      <enclosure url="https://github.com/gauthierpiarrette/highball/releases/download/v0.10.29/Highball-0.10.29.zip" sparkle:version="0.10.29" sparkle:shortVersionString="0.10.29" sparkle:edSignature="WMFs0AEtnFx2tEkZW5VY9rYGcNNFrkHcPdCDtShE5T54FTY8BEn0qjtHjGh4eDF4MU19Jnic1OwkNyvH/NZhCw==" length="9803924" type="application/octet-stream"/>
+    </item>
+    <item>
+      <title>Highball 0.10.28</title>
+      <description><![CDATA[The default engine gets the microphone and audio fixes, new Wine 11 engines fix Steam on Macs with Intel Homebrew, and GOG uninstalls keep what you added.]]></description>
+      <pubDate>Sat, 14 Nov 2026 13:56:25 +0100</pubDate>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:channel>beta</sparkle:channel>
+      <enclosure url="https://github.com/gauthierpiarrette/highball/releases/download/v0.10.28/Highball-0.10.28.zip" sparkle:version="0.10.28" sparkle:shortVersionString="0.10.28" sparkle:edSignature="srBRXqukZzxLCEcWpnZPauO9so95UCcE8mDoGGQcefuPBBC9EhoNR8jAl1CXzlNi2QMest3EALjYFMgXBIB0CA==" length="9579316" type="application/octet-stream"/>
+    </item>
+    <item>
       <title>Highball 0.10.27</title>
       <description><![CDATA[Surround sound on the arm64 engine (r5), GOG and Epic Mac builds, Detroit: Become Human, clearer store failures]]></description>
       <pubDate>Wed, 11 Nov 2026 00:11:16 +0100</pubDate>

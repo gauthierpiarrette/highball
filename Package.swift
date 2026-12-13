@@ -15,13 +15,13 @@ let package = Package(
     ],
     targets: [
         .target(name: "HighballKit", path: "Sources/HighballKit", swiftSettings: [.enableUpcomingFeature("StrictConcurrency")]),
-        .executableTarget(
-            name: "highball",
-            dependencies: ["HighballKit", .product(name: "ArgumentParser", package: "swift-argument-parser")],
-            path: "Sources/highball"),
+        .target(
+            name: "HighballCLI",
+            dependencies: ["HighballKit", .product(name: "ArgumentParser", package: "swift-argument-parser")]),
+        .executableTarget(name: "highball", dependencies: ["HighballCLI"]),
         .executableTarget(
             name: "HighballApp",
-            dependencies: ["HighballKit", .product(name: "Sparkle", package: "Sparkle")],
+            dependencies: ["HighballCLI", "HighballKit", .product(name: "Sparkle", package: "Sparkle")],
             path: "Sources/HighballApp",
             linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]),
         .testTarget(name: "HighballKitTests", dependencies: ["HighballKit"], path: "Tests/HighballKitTests"),
