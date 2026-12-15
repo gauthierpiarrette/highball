@@ -513,6 +513,9 @@ extension L10n {
         "Games run with the environment’s sync (msync is fastest). Opening the Steam window restarts Windows processes with sync off — its interface needs it.": "游戏使用环境设定的同步方式运行（msync 最快）。打开 Steam 窗口时会以关闭同步的方式重启 Windows 进程 —— Steam 界面需要这样才能正常显示。",
         "Installs into %@.": "将安装到“%@”中。",
         "None yet": "暂无",
+        "Update required": "需要更新",
+        "The Windows version is installed. Finish the update in Steam’s Downloads before playing.":
+            "已安装 Windows 版。请先在 Steam 的“下载”页面完成更新，再开始游戏。",
         "Not downloaded yet. Install it from the Steam window.": "尚未下载。请在 Steam 窗口中安装。",
         "Not installed.": "未安装。",
         "Open %@": "打开 %@",

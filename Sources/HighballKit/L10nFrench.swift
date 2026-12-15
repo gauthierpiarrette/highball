@@ -900,6 +900,9 @@ extension L10n {
         "Games run with the environment’s sync (msync is fastest). Opening the Steam window restarts Windows processes with sync off — its interface needs it.": "Les jeux tournent avec la synchro de l'environnement (msync est la plus rapide). Ouvrir la fenêtre Steam relance les processus Windows avec la synchro coupée : son interface en a besoin.",
         "Installs into %@.": "S'installe dans %@.",
         "None yet": "Aucun pour l'instant",
+        "Update required": "À mettre à jour",
+        "The Windows version is installed. Finish the update in Steam’s Downloads before playing.":
+            "La version Windows est installée. Terminez la mise à jour dans les téléchargements de Steam avant de jouer.",
         "Not downloaded yet. Install it from the Steam window.": "Pas encore téléchargé. Installez-le depuis la fenêtre Steam.",
         "Not installed.": "Non installé.",
         "Open %@": "Ouvrir %@",

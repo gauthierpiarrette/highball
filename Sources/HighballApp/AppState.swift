@@ -687,6 +687,9 @@ final class AppState {
         }
         guard let bottleName = item.bottleName,
               let found = bottles.first(where: { $0.name == bottleName }) else { return }
+        // A Dock shortcut can bypass the game page. Let the right Steam finish the update
+        // before applying a fix, restarting its client or recording a play.
+        if item.needsSteamUpdate { showSteam(in: found); return }
         var bottle = found
         // A recipe whose engine needs a newer macOS than this Mac runs, on every revision the app ships (the arm64 line
         // needs macOS 26.5, the D3DMetal 4 revisions macOS 27): say so before any question or download. Until 0.10.21
@@ -1914,10 +1917,10 @@ final class AppState {
     /// Debug screenshot runs: the switch page presses its own Switch button (HB_SHOW_ENGINE_SWITCH).
     var debugStartEngineTransition = false
     /// How many other programs an environment has installed, the ones a move would carry onto the
-    /// engine too: Steam games ready to play other than the recipe's own, plus added programs.
+    /// engine too: installed Steam games other than the recipe's own, plus added programs.
     func otherProgramCount(in bottle: Bottle, besides recipe: HighballKit.Recipe) -> Int {
         let own = gameDB.byTitle.values.first { $0.id == recipe.id }?.steam_appid
-        let games = (gamesByBottle[bottle.name] ?? []).filter { $0.isReady && $0.appid != own }
+        let games = (gamesByBottle[bottle.name] ?? []).filter { $0.isInstalled && $0.appid != own }
         return games.count + bottle.settings.pins.count
     }
 
@@ -6096,10 +6099,10 @@ final class AppState {
         }
     }
 
-    /// The programs an environment has, by name, for the switch page: Steam games ready to play,
+    /// The programs an environment has, by name, for the switch page: installed Steam games,
     /// then the programs added by hand.
     func programNames(in bottle: Bottle) -> [String] {
-        let games = (gamesByBottle[bottle.name] ?? []).filter(\.isReady).map(\.name)
+        let games = (gamesByBottle[bottle.name] ?? []).filter(\.isInstalled).map(\.name)
         return games + bottle.settings.pins.map(\.name)
     }
 
