@@ -30,6 +30,83 @@ final class LibraryTests: XCTestCase {
         XCTAssertTrue(items.first { $0.id == "epic:Duck" }!.installed == false)
     }
 
+    func testInterruptedSteamUpdateKeepsTheInstalledGameInTheLibrary() throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).acf")
+        defer { try? FileManager.default.removeItem(at: file) }
+        func manifest(flags: Int) -> Data {
+            Data("""
+            "AppState" {
+                "appid" "620" "name" "Portal 2"
+                "installdir" "Portal 2" "StateFlags" "\(flags)" "SizeOnDisk" "1000000"
+            }
+            """.utf8)
+        }
+        try manifest(flags: 4 | 2 | 512).write(to: file) // installed, update required, paused
+        let game = try XCTUnwrap(SteamLibrary.parseManifest(file))
+        let items = LibraryIndex.build(bottles: [bottle("Games")], steamByBottle: ["Games": [game]],
+                                       epicOwned: [], epicInstalls: [:])
+        let item = try XCTUnwrap(items.first)
+        XCTAssertTrue(item.installed)
+        XCTAssertTrue(item.needsSteamUpdate)
+        XCTAssertFalse(item.readyOnWindows)
+        XCTAssertEqual(LibraryIndex.installedForHome(items).map(\.id), ["steam:620"])
+        XCTAssertEqual(LibraryIndex.footprint(of: "Games", items: items, steamGames: [game]).bytes, 1_000_000)
+        XCTAssertFalse(game.isReady)
+        XCTAssertFalse(game.isFullyInstalled, "an interrupted update cannot be carried to another environment")
+        let entry = LibraryListing.entry(item, title: item.title)
+        XCTAssertTrue(entry.installedOnWindows)
+        XCTAssertEqual(entry.needsSteamUpdate, true)
+        XCTAssertTrue(LibraryListing.line(entry).hasSuffix("\tinstalled (update required)"))
+
+        try manifest(flags: 4).write(to: file)
+        let complete = try XCTUnwrap(SteamLibrary.parseManifest(file))
+        let refreshed = LibraryIndex.build(bottles: [bottle("Games")], steamByBottle: ["Games": [complete]],
+                                           epicOwned: [], epicInstalls: [:])
+        XCTAssertEqual(refreshed.first?.id, item.id)
+        XCTAssertEqual(refreshed.first?.readyOnWindows, true)
+        XCTAssertEqual(refreshed.first?.needsSteamUpdate, false)
+    }
+
+    func testSteamUpdateNeedsAnInstalledBuild() {
+        func game(_ flags: Int) -> SteamGame {
+            SteamGame(appid: 620, name: "Portal 2", installdir: "Portal 2", sizeOnDisk: 1, stateFlags: flags, lastPlayed: nil)
+        }
+        for flags in [6, 4 | 8, 4 | 256, 4 | 512, 4 | 1024, 6 | 8 | 256 | 1024 | 1_048_576] {
+            XCTAssertTrue(game(flags).isInstalled, "state \(flags)")
+            XCTAssertTrue(game(flags).hasPendingUpdate, "state \(flags)")
+            XCTAssertFalse(game(flags).isReady, "state \(flags)")
+        }
+        // First download, missing/corrupt files and removal are not updates of an installed copy.
+        for flags in [0, 1, 2, 2 | 1024, 6 | 1, 6 | 32, 6 | 64, 6 | 128, 6 | 2048] {
+            XCTAssertFalse(game(flags).isInstalled, "state \(flags)")
+            XCTAssertFalse(game(flags).hasPendingUpdate, "state \(flags)")
+        }
+        XCTAssertTrue(game(4).isReady)
+        XCTAssertFalse(game(4).hasPendingUpdate)
+    }
+
+    func testSteamUpdateFollowsTheCopyWhenSwitchingEnvironments() throws {
+        let updating = SteamGame(appid: 620, name: "Portal 2", installdir: "Portal 2", sizeOnDisk: 1,
+                                 stateFlags: 6, lastPlayed: nil)
+        let ready = steam(620, "Portal 2")
+        let items = LibraryIndex.build(bottles: [bottle("A"), bottle("B")], steamByBottle: ["A": [updating], "B": [ready]],
+                                       macInstalled: [ready], epicOwned: [], epicInstalls: [:])
+        let item = try XCTUnwrap(items.first)
+        XCTAssertEqual(item.bottleName, "B", "a ready copy still wins")
+        XCTAssertTrue(item.readyOnWindows)
+        let other = item.homed(in: "A")
+        XCTAssertTrue(other.installed)
+        XCTAssertTrue(other.needsSteamUpdate)
+        XCTAssertFalse(other.readyOnWindows)
+        XCTAssertTrue(other.installedOnMac)
+        XCTAssertTrue(other.homed(in: "B").readyOnWindows)
+
+        let downloading = steam(620, "Portal 2", ready: false)
+        let partial = LibraryIndex.build(bottles: [bottle("A"), bottle("B")], steamByBottle: ["A": [downloading], "B": [updating]],
+                                         epicOwned: [], epicInstalls: [:])
+        XCTAssertEqual(partial.first?.bottleName, "B", "an installed build takes precedence over a first download")
+    }
+
     func testSteamDedupPrimarySelection() {
         let a = bottle("a"), b = bottle("b"), c = bottle("c")
         let both = ["a": [steam(620, "Portal 2", ready: false)],

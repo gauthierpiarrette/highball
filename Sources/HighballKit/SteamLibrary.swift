@@ -46,8 +46,19 @@ public struct SteamGame: Identifiable, Sendable, Hashable {
         guard let libraryRoot, !installdir.isEmpty else { return nil }
         return libraryRoot.appending(path: "steamapps/common/\(installdir)", directoryHint: .isDirectory)
     }
-    /// StateFlags 4 = fully installed; anything else is updating/downloading/broken.
+    /// Only a plain FullyInstalled record is ready for Play.
     public var isReady: Bool { stateFlags == 4 }
+    /// Steam keeps FullyInstalled (4) set while updating an existing build. A first download
+    /// can have the same update bits but lacks FullyInstalled.
+    public var hasPendingUpdate: Bool {
+        let update = 2 | 8 | 256 | 512 | 1024      // required, queued, running, paused, started
+        let unavailable = 1 | 32 | 64 | 128 | 2048 // uninstalled, missing files, shared only, corrupt, uninstalling
+        return stateFlags & 4 != 0 && stateFlags & update != 0 && stateFlags & unavailable == 0
+    }
+
+    /// For library membership and disk usage. Copying an install needs the stricter check below.
+    public var isInstalled: Bool { isReady || hasPendingUpdate }
+
     /// Every file of the installed build is in its folder: fully installed, at most with an update waiting (StateFlags
     /// 6, update required). Steam stages an update's files elsewhere until it applies them, so such a folder is whole,
     /// and a Steam that finds its record updates it as it would any copy. Anything else (downloading, updating, paused,

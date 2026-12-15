@@ -455,7 +455,7 @@ struct LibraryTile: View {
 
     private var blocked: Bool { entry?.isBlocked == true }
     /// Anti-cheat blocks the Windows build only: a native Mac one plays.
-    private var playable: Bool { (state.prefersMacBuild(item) || (item.installed && !blocked)) && !state.busy }
+    private var playable: Bool { (state.prefersMacBuild(item) || (item.readyOnWindows && !blocked)) && !state.busy }
 
     var body: some View {
         NavigationLink(value: item) {
@@ -497,7 +497,14 @@ struct LibraryTile: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                             .padding(6)
                     }
-                    if !item.installedAnywhere {
+                    if item.needsSteamUpdate {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .foregroundStyle(.white).padding(4)
+                            .background(.black.opacity(0.75), in: Circle())
+                            .help(L("Update required"))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                            .padding(6)
+                    } else if !item.installedAnywhere {
                         // A program you added whose file is gone has nothing to download: say so
                         // instead (highball#269).
                         Group {
@@ -578,7 +585,13 @@ struct LibraryTile: View {
         .contextMenu {
             LibraryItemMenu(item: item, playable: playable)
         }
-        .accessibilityLabel("\(item.title), \(item.source.rawValue)\(item.installedOnMac ? ", " + (item.source == .steam ? L("Installed in Steam for Mac") : L("Mac version installed")) : item.installed ? "" : ", " + L("Not installed"))")
+        .accessibilityLabel("\(item.title), \(item.source.rawValue)\(installationLabel)")
+    }
+
+    private var installationLabel: String {
+        if item.installedOnMac { return ", " + (item.source == .steam ? L("Installed in Steam for Mac") : L("Mac version installed")) }
+        if item.needsSteamUpdate { return ", " + L("Update required") }
+        return item.installed ? "" : ", " + L("Not installed")
     }
 
     private var verdict: (String, Color)? { verdictLabel(entry?.status) }
