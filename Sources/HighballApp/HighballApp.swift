@@ -455,7 +455,9 @@ private extension View {
             }
             Button(L("Not now"), role: .cancel) { state.pendingD3DMetal = nil }
         } message: { pending in
-            Text(GamePageCopy.d3dMetalAsk(title: pending.item.title, entry: state.gameDB.entry(for: pending.item)))
+            let entry = state.gameDB.entry(for: pending.item)
+            Text(GamePageCopy.d3dMetalAsk(title: pending.item.title, entry: entry,
+                                          recipeRenderer: pending.bottle.settings.launchRenderer(for: entry)))
         }
     }
     @MainActor func engineAsk(_ state: AppState) -> some View {

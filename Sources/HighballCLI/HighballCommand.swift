@@ -415,8 +415,7 @@ struct Run: AsyncParsableCommand {
         await BottleStore.preflight(runner: runner, bottle: b) { print($0) }
         let echo: @Sendable (String) -> Void = { print($0) }
         let out: (@Sendable (String) -> Void)? = verbose ? echo : nil
-        // A Steam game launched from here gets what Play gives it: the variables its recipe
-        // scoped to it (highball#198), found from the -applaunch id. Anything else gets none.
+        // Resolve the game's recipe once for both the Steam restart check and the launch.
         let pin = b.settings.pins.first { $0.name.lowercased() == program.lowercased() }
         let launchArguments = (pin?.arguments ?? []) + arguments
         let steamAppID: Int? = {
@@ -425,10 +424,15 @@ struct Run: AsyncParsableCommand {
                   let i = launchArguments.firstIndex(of: "-applaunch"), i + 1 < launchArguments.count else { return nil }
             return Int(launchArguments[i + 1])
         }()
-        let scoped: [String: String] = {
-            guard let appid = steamAppID else { return [:] }
-            let db = GameDB(directories: GameDB.defaultDirectories())
-            return b.settings.environment(forGame: db[appid]?.id)
+        let entry = steamAppID.flatMap { cliGameDB()[$0] }
+        let scoped = b.settings.environment(forGame: entry?.id)
+        let renderer: Renderer? = {
+            if let renderer = self.renderer { return renderer }
+            if let appid = steamAppID { return recipeMode(in: b.settings, itemID: "steam:\(appid)", entry: entry) }
+            guard let pin, !LibraryIndex.isLauncherPin(pin) else { return nil }
+            let item = LibraryItem(source: .pin, id: "pin:\(b.name):\(pin.id.uuidString)", title: pin.name,
+                                   bottleName: b.name, installed: true, pinID: pin.id)
+            return pin.renderer ?? recipeMode(in: b.settings, itemID: item.id, entry: cliGameDB().entry(for: item))
         }()
         if !scoped.isEmpty { print("with the game's own variables: " + scoped.keys.sorted().joined(separator: ", ")) }
         if steamAppID != nil {
@@ -522,6 +526,7 @@ struct Recipe: AsyncParsableCommand {
         func run() async throws {
             let r = try loadRecipe(recipe)
             print("\(r.id) (\(r.kind.rawValue)) — \(r.title)")
+            if let mode = r.gameRenderer { print("  renderer for this game: \(mode.rawValue)") }
             for (i, s) in r.steps.enumerated() { print("  \(i + 1). \(s)") }
             if let v = r.lastVerified { print("  verified \(v.date) on \(v.engine) / macOS \(v.macos) / \(v.chip): \(v.result)") }
         }
@@ -584,7 +589,7 @@ struct Verify: AsyncParsableCommand {
         let eng = try EngineStore().engine(b.settings.engineID)
         var library = SteamLibrary.games(in: b).filter(\.isReady)
         if !games.isEmpty { library = library.filter { games.contains($0.appid) } }
-        let db = GameDB(directories: GameDB.defaultDirectories())
+        let db = cliGameDB()
         if !includeAnticheat {
             // Compliance guard: never auto-run titles with anti-cheat. Verifying those is a
             // deliberate human decision (--include-anticheat), not something a batch does.
@@ -660,6 +665,29 @@ struct Report: AsyncParsableCommand {
 }
 
 // MARK: - helpers
+
+/// With the installed highball symlink Bundle.main points at the bin directory. Resolve the
+/// executable to find the app for both the game database and the Play link.
+private func enclosingApp() -> URL? {
+    var url = Bundle.main.executableURL?.resolvingSymlinksInPath()
+    while let current = url, current.path != "/" {
+        if current.pathExtension == "app" { return current }
+        url = current.deletingLastPathComponent()
+    }
+    return nil
+}
+
+private func cliGameDB() -> GameDB {
+    let bundled = enclosingApp().map { [$0.appending(path: "Contents/Resources/db-games")] } ?? []
+    return GameDB(directories: bundled + GameDB.defaultDirectories())
+}
+
+/// Direct CLI launches keep their usual settings unless the bottle has a fix for this game.
+/// A choice in the game's settings takes precedence over that fix, just as in Play.
+private func recipeMode(in settings: BottleSettings, itemID: String, entry: @autoclosure () -> GameDBEntry?) -> Renderer? {
+    guard !settings.gameRenderers.isEmpty, let row = entry(), settings.gameRenderers[row.id] != nil else { return nil }
+    return settings.launchRenderer(for: row, gameOverride: LibraryStore().rendererOverrides()[itemID])
+}
 
 func loadRecipe(_ idOrPath: String) throws -> HighballKit.Recipe {
     if idOrPath.hasSuffix(".json") { return try HighballKit.Recipe.load(from: URL(fileURLWithPath: idOrPath)) }
@@ -749,6 +777,7 @@ struct Epic: AsyncParsableCommand {
             let eng = try EngineStore().engine(b.settings.engineID)
             let info = try store.launchInfo(app, offline: offline)
             let runner = WineRunner(engine: eng, bottle: b)
+            let renderer = self.renderer ?? recipeMode(in: b.settings, itemID: "epic:\(app)", entry: cliGameDB().byEpicAppName[app])
             let result = try await runner.start(info.executable, arguments: info.arguments,
                                                 renderer: renderer, extraEnvironment: info.environment,
                                                 workingDirectory: info.workingDirectory)
@@ -874,6 +903,8 @@ struct GOG: AsyncParsableCommand {
             }
             let result: LaunchResult
             do {
+                let renderer = self.renderer ?? recipeMode(in: b.settings, itemID: "gog:\(id)",
+                                                           entry: cliGameDB().byTitle[GameDB.normalizedTitle(game.title)])
                 result = try await runner.start(launch.executable, arguments: launch.arguments, renderer: renderer,
                                                 workingDirectory: launch.workingDirectory)
             } catch {
@@ -1074,17 +1105,6 @@ struct Play: AsyncParsableCommand {
             case .neverStarted: fail("\(id) did not start within \(startTimeout) s. Highball may be asking something in its window.")
             }
         }
-    }
-
-    /// The Highball app this command ships in, so it starts games in that app and not in another
-    /// copy macOS knows; nil for a build from source, which uses the app registered for highball://.
-    private func enclosingApp() -> URL? {
-        var url = Bundle.main.executableURL?.resolvingSymlinksInPath()
-        while let current = url, current.path != "/" {
-            if current.pathExtension == "app" { return current }
-            url = current.deletingLastPathComponent()
-        }
-        return nil
     }
 }
 
