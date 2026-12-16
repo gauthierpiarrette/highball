@@ -336,7 +336,10 @@ public struct Recipe: Codable, Sendable, Identifiable {
     public var kind: Kind
     public var title: String
     public var requires: [String]?
+    /// Suggested bottle default. A game can instead request a mode for its own launches.
     public var renderer: Renderer?
+    /// Applied per bottle and game id. A player's choice for the game still wins.
+    public var gameRenderer: Renderer?
     /// The engine this recipe needs, by manifest id (the EA app needs the Wine 11 tree, #60).
     /// Highball offers that engine before applying the recipe to an environment on another Wine.
     public var engine: String?
@@ -369,6 +372,7 @@ public struct Recipe: Codable, Sendable, Identifiable {
     public struct PreviewRoute: Codable, Sendable {
         public var engine: String
         public var renderer: Renderer?
+        public var gameRenderer: Renderer?
         public var minMemoryGB: Int?
         public var steps: [Step]
         public var knownIssues: [KnownIssue]?
@@ -392,6 +396,7 @@ public struct Recipe: Codable, Sendable, Identifiable {
         var copy = self
         copy.engine = r.engine
         copy.renderer = r.renderer ?? renderer
+        copy.gameRenderer = r.gameRenderer ?? (r.renderer == nil ? gameRenderer : nil)
         copy.minMemoryGB = r.minMemoryGB
         copy.steps = r.steps
         copy.knownIssues = r.knownIssues ?? knownIssues
@@ -552,6 +557,9 @@ public struct RecipeRunner: Sendable {
             if let t = b.tracking { msg += " Tracked at \(t)" }
             throw HighballError.invalid(msg)
         }
+        if recipe.gameRenderer != nil, recipe.kind != .game {
+            throw HighballError.invalid("Only a game recipe can set gameRenderer (\(recipe.id)).")
+        }
         var notes: [String] = []
         // Dependencies first. A recipe that declares requires: ["steam", "dotnet48"] means the game
         // does not work without .NET, and until 2026-09-10 that field was read by nothing: pressing
@@ -566,7 +574,7 @@ public struct RecipeRunner: Sendable {
         }
         // A recipe's renderer is a default, never an override: an explicit user choice wins
         // (issue #29 — the Steam recipe silently reset a d3dmetal bottle to dxmt).
-        if let r = recipe.renderer {
+        if let r = recipe.renderer, recipe.gameRenderer == nil {
             let why = r.unavailableReason(in: engine)
             if let applied = Self.rendererToApply(recipeRenderer: r, settings: bottle.settings, available: why == nil) {
                 bottle.settings.renderer = applied
@@ -582,7 +590,7 @@ public struct RecipeRunner: Sendable {
         }
         // A route's mode is the environment's own, or the row's mode for the game's other route would replace it at
         // every launch (D3DMetal, which the native arm64 line does not have).
-        if recipe.isPreviewRoute { bottle.settings.rendererExplicit = true }
+        if recipe.isPreviewRoute, recipe.gameRenderer == nil { bottle.settings.rendererExplicit = true }
         // Read once, for the file and copy steps of a game installed in another Steam library, and the
         // registry values named after a file in its folder.
         let steamGames = recipe.steps.contains {
@@ -775,6 +783,11 @@ public struct RecipeRunner: Sendable {
         }
         if let missing = recipe.missingLauncherPrograms(driveC: bottle.driveC).first {
             throw HighballError.failed("\(recipe.title) wasn't installed. Its installer ended without putting \(missing) in the environment. Its log is in Highball's logs folder.")
+        }
+        // Commit only after the steps succeeded. Reapplying without a mode clears this game's
+        // old request. Play checks availability and the licence on the engine in use at launch.
+        if recipe.kind == .game {
+            bottle.settings.gameRenderers[recipe.id] = recipe.gameRenderer
         }
         if !bottle.settings.recipes.contains(recipe.id) { bottle.settings.recipes.append(recipe.id) }
         try bottle.save()

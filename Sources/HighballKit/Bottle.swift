@@ -498,15 +498,25 @@ public struct BottleSettings: Codable, Sendable {
     /// for every other game on the Wine 11 engines (highball#198). Merged into the launch after
     /// `environment`, for the game the recipe is for and nothing else.
     public var gameEnvironment: [String: [String: String]] = [:]
+    /// Modes set by game recipes in this bottle, keyed by database id like gameEnvironment.
+    /// The player's own per-game choices live separately in LibraryStore.
+    public var gameRenderers: [String: Renderer] = [:]
     public var pins: [Pin] = []
     public var recipes: [String] = []
     public var created: Date = Date()
 
-    enum CodingKeys: String, CodingKey { case formatVersion, name, engineID, renderer, rendererExplicit, windowsVersion, sync, metalHUD, advertiseAVX, dxvkAsync, dlssEnabled, fpsCap, frameGen, frameGenAdaptive, frameGenFlowScale, frameGenPerformance, frameGenForceVsync, commandIsControl, commandIsControlSynced, dpiScale, retinaAt100, dllOverrides, dxvkAppConfig, dllOverridesSynced, engineAppDefaultsSynced, keepFilesInside, externalDrives, environment, gameEnvironment, pins, recipes, created }
+    enum CodingKeys: String, CodingKey { case formatVersion, name, engineID, renderer, rendererExplicit, windowsVersion, sync, metalHUD, advertiseAVX, dxvkAsync, dlssEnabled, fpsCap, frameGen, frameGenAdaptive, frameGenFlowScale, frameGenPerformance, frameGenForceVsync, commandIsControl, commandIsControlSynced, dpiScale, retinaAt100, dllOverrides, dxvkAppConfig, dllOverridesSynced, engineAppDefaultsSynced, keepFilesInside, externalDrives, environment, gameEnvironment, gameRenderers, pins, recipes, created }
 
     /// The variables `gameID`'s recipe scoped to it; empty for a game without any, or with no id.
     public func environment(forGame gameID: String?) -> [String: String] {
         gameID.flatMap { gameEnvironment[$0] } ?? [:]
+    }
+
+    /// What to pass to both the launch and the Steam restart check. The player's choice for
+    /// this game takes priority over its recipe, even in a bottle with an explicit default.
+    public func launchRenderer(for entry: GameDBEntry?, requested: Renderer? = nil, gameOverride: Renderer? = nil) -> Renderer? {
+        Renderer.launchRequest(requested: requested, gameOverride: gameOverride ?? entry.flatMap { gameRenderers[$0.id] },
+                               nativeVulkan: entry?.nativeVulkan == true)
     }
 
     /// Every variable name a launch in this bottle can carry beyond the engine's own: the
@@ -562,6 +572,7 @@ public struct BottleSettings: Codable, Sendable {
         commandIsControlSynced = try c.decodeIfPresent(Bool.self, forKey: .commandIsControlSynced)
         environment = try c.decodeIfPresent([String: String].self, forKey: .environment) ?? [:]
         gameEnvironment = try c.decodeIfPresent([String: [String: String]].self, forKey: .gameEnvironment) ?? [:]
+        gameRenderers = try c.decodeIfPresent([String: Renderer].self, forKey: .gameRenderers) ?? [:]
         pins = try c.decodeIfPresent([Pin].self, forKey: .pins) ?? []
         recipes = try c.decodeIfPresent([String].self, forKey: .recipes) ?? []
         created = try c.decodeIfPresent(Date.self, forKey: .created) ?? Date()

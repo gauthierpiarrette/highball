@@ -193,7 +193,7 @@ final class AppState {
     func setRendererOverride(_ renderer: Renderer?, for id: String) {
         libraryStore.setRendererOverride(renderer, for: id)
         libraryOverrides = libraryStore.rendererOverrides()
-        appendLog(renderer.map { "\(id): graphics mode set to \($0.rawValue) for this game" } ?? "\(id): graphics mode back to the environment's")
+        appendLog(renderer.map { "\(id): graphics mode set to \($0.rawValue) for this game" } ?? "\(id): per-game graphics mode choice cleared")
     }
 
     /// A game whose last run asked Windows for a fullscreen size this Mac never switched to.
@@ -224,7 +224,9 @@ final class AppState {
             modesetTrial = ModesetTrial(itemID: item.id, title: item.title)
             return
         }
-        let current = record.renderer.flatMap(Renderer.init(rawValue:)) ?? rendererOverride(for: item) ?? bottle.settings.renderer
+        let current = record.renderer.flatMap(Renderer.init(rawValue:))
+            ?? bottle.settings.launchRenderer(for: gameDB.entry(for: item), gameOverride: rendererOverride(for: item))
+            ?? bottle.settings.renderer
         let next = Renderer.suggestion(after: current, d3dmetalAvailable: engine.rendererDir("d3dmetal") != nil,
                                        vkd3dAvailable: engine.rendererDir("vkd3d") != nil)
         rendererTrial = RendererTrial(itemID: item.id, title: item.title, current: current, next: next)
@@ -749,52 +751,6 @@ final class AppState {
                 refresh()
             }
         }
-        // The mode this launch will run with, whoever chose it: the caller, the row (unless the
-        // environment's mode is an explicit choice), a pinned program's own, or the environment.
-        // An engine that cannot run it must not be found out by Wine (#61: a fix recipe had set
-        // D3DMetal on a bottle whose engine had no licence accepted, and every launch in it
-        // died with "missing renderer"). A licence is asked for here, once, in context; a mode
-        // the engine simply lacks degrades to one it has, and the log says so.
-        // The game's own mode is part of what this launch asks for, so every path below carries
-        // it: the Steam restart check, the launch after a fix recipe, Epic (highball-db#195).
-        var renderer = Renderer.launchRequest(requested: renderer, gameOverride: rendererOverride(for: item),
-                                              nativeVulkan: gameDB.entry(for: item)?.nativeVulkan == true)
-        if let engine = engine(for: bottle) {
-            let entry = gameDB.entry(for: item)
-            let pinMode = item.pinID.flatMap { id in bottle.settings.pins.first { $0.id == id }?.renderer }
-            var wanted = Renderer.choose(requested: renderer, gameOverride: rendererOverride(for: item), row: entry?.effectiveRenderer(),
-                                         environmentExplicit: bottle.settings.rendererExplicit, pin: pinMode,
-                                         environment: bottle.settings.renderer, nativeVulkan: entry?.nativeVulkan == true)
-            // A program that needs Direct3D 12 cannot run on DXMT, DXVK or Wine's Direct3D, so a
-            // mode that has it takes over before the launch, and the log says so (Farming
-            // Simulator 22 stopped at "Shader model 6.0 is required" on DXMT, highball#139;
-            // Unreal 5 titles stop before their menu, highball#138). A per-game choice and a
-            // row's verified mode stand; an environment's explicit mode stands too, except for a
-            // program it cannot run at all (Forza Horizon 6 on a DXMT environment, 2026-10-06).
-            if let instead = Renderer.direct3D12TakeOver(chosen: wanted, requested: renderer, gameOverride: rendererOverride(for: item),
-                                                         row: entry?.effectiveRenderer(), environmentExplicit: bottle.settings.rendererExplicit,
-                                                         nativeVulkan: entry?.nativeVulkan == true, engine: engine,
-                                                         programNeedsDirect3D12: { self.programNeedsDirect3D12(item) }) {
-                let kept = bottle.settings.rendererExplicit ? " \(bottle.name) keeps \(GamePageCopy.plainName(wanted)) for everything else." : ""
-                appendLog("\(item.title) needs Direct3D 12 and \(GamePageCopy.plainName(wanted)) has none, playing with \(GamePageCopy.plainName(instead)).\(kept)")
-                wanted = instead
-                renderer = instead
-            }
-            switch wanted.availability(in: engine) {
-            case .available:
-                break
-            case .needsLicence:
-                pendingD3DMetal = (item, bottle, engine)
-                return
-            case .notShipped, .needsMacOS:
-                // The mode the game's recipe names comes first: the per-game mode a player chose on another route
-                // follows the game to an engine that lacks it (D3DMetal, on the native arm64 line).
-                let named = fixRecipe(for: item)?.renderer.flatMap { $0.availability(in: engine) == .available ? $0 : nil }
-                let instead = named ?? Renderer.fallback(for: wanted, in: engine)
-                appendLog("\(item.title): \(wanted.unavailableReason(in: engine) ?? "") Playing with \(GamePageCopy.plainName(instead)).")
-                renderer = instead
-            }
-        }
         // An opt-in fix is the owner's call from the page, never Play's: it helps some Macs and
         // breaks others (RaceRoom's newer Direct3D 9, highball-db#60). Play leaves it alone.
         if let recipe = fixRecipe(for: item), !recipe.isOptIn,
@@ -899,6 +855,51 @@ final class AppState {
     }
 
     private func launch(_ item: LibraryItem, in bottle: Bottle, renderer: Renderer? = nil) {
+        // Resolve against the bottle after a fix has run. The first launch then sees the
+        // same game mode as later ones, and a skipped or failed fix contributes no new mode.
+        // An engine that cannot run it must not be found out by Wine (#61: a fix recipe had set
+        // D3DMetal on a bottle whose engine had no licence accepted, and every launch in it
+        // died with "missing renderer"). A licence is asked for here, once, in context; a mode
+        // the engine simply lacks degrades to one it has, and the log says so.
+        let entry = gameDB.entry(for: item)
+        let gameOverride = rendererOverride(for: item)
+        var renderer = bottle.settings.launchRenderer(for: entry, requested: renderer, gameOverride: gameOverride)
+        if let engine = engine(for: bottle) {
+            let pinMode = item.pinID.flatMap { id in bottle.settings.pins.first { $0.id == id }?.renderer }
+            var wanted = Renderer.choose(requested: renderer, gameOverride: gameOverride, row: entry?.effectiveRenderer(),
+                                         environmentExplicit: bottle.settings.rendererExplicit, pin: pinMode,
+                                         environment: bottle.settings.renderer, nativeVulkan: entry?.nativeVulkan == true)
+            // A program that needs Direct3D 12 cannot run on DXMT, DXVK or Wine's Direct3D, so a
+            // mode that has it takes over before the launch, and the log says so (Farming
+            // Simulator 22 stopped at "Shader model 6.0 is required" on DXMT, highball#139;
+            // Unreal 5 titles stop before their menu, highball#138). A per-game choice and a
+            // row's verified mode stand; an environment's explicit mode stands too, except for a
+            // program it cannot run at all (Forza Horizon 6 on a DXMT environment, 2026-10-06).
+            if let instead = Renderer.direct3D12TakeOver(chosen: wanted, requested: renderer, gameOverride: gameOverride,
+                                                         row: entry?.effectiveRenderer(), environmentExplicit: bottle.settings.rendererExplicit,
+                                                         nativeVulkan: entry?.nativeVulkan == true, engine: engine,
+                                                         programNeedsDirect3D12: { self.programNeedsDirect3D12(item) }) {
+                let kept = bottle.settings.rendererExplicit ? " \(bottle.name) keeps \(GamePageCopy.plainName(wanted)) for everything else." : ""
+                appendLog("\(item.title) needs Direct3D 12 and \(GamePageCopy.plainName(wanted)) has none, playing with \(GamePageCopy.plainName(instead)).\(kept)")
+                wanted = instead
+                renderer = instead
+            }
+            switch wanted.availability(in: engine) {
+            case .available:
+                break
+            case .needsLicence:
+                pendingD3DMetal = (item, bottle, engine)
+                return
+            case .notShipped, .needsMacOS:
+                // The mode the game's recipe names comes first: the per-game mode a player chose on another route
+                // follows the game to an engine that lacks it (D3DMetal, on the native arm64 line).
+                let named = [bottle.settings.launchRenderer(for: entry), fixRecipe(for: item)?.renderer]
+                    .compactMap { $0 }.first { $0.availability(in: engine) == .available }
+                let instead = named ?? Renderer.fallback(for: wanted, in: engine)
+                appendLog("\(item.title): \(wanted.unavailableReason(in: engine) ?? "") Playing with \(GamePageCopy.plainName(instead)).")
+                renderer = instead
+            }
+        }
         recordPlay(item)
         if !FunnelLog.records(in: paths.logs).contains(where: { $0.event == .firstLaunch }) { funnel(.firstLaunch) }
         switch item.source {
@@ -3107,15 +3108,22 @@ final class AppState {
         if let standing = gogItem(standingFor: pin, in: bottle) {
             let (item, covered) = standing
             appendLog("\(pin.name): playing it as \(item.title) from GOG, for achievements and cloud saves")
-            gogPlay(item, in: bottle, renderer: pin.renderer, as: covered)
+            let mode = bottle.settings.launchRenderer(for: gameDB.entry(for: item), requested: pin.renderer,
+                                                      gameOverride: rendererOverride(for: item))
+            gogPlay(item, in: bottle, renderer: mode, as: covered)
             return
         }
         guard let engine = engine(for: bottle) else { return }
+        // The Programs list can start the pin directly, without going through Play.
+        let item = libraryItems.first { $0.pinID == pin.id }
+        let entry = item.flatMap { gameDB.entry(for: $0) }
+        let pin = pin.launching(with: bottle.settings.launchRenderer(for: entry, requested: pin.renderer,
+                                                                    gameOverride: item.flatMap { rendererOverride(for: $0) }))
         // A pinned program's own mode behind an unaccepted licence gets the same ask as a game's
         // (#61); the runner degrades any other mode the engine lacks, with a note.
         if let wanted = pin.renderer ?? Optional(bottle.settings.renderer),
            case .needsLicence = wanted.availability(in: engine),
-           let item = libraryItems.first(where: { $0.pinID == pin.id }) {
+           let item {
             pendingD3DMetal = (item, bottle, engine)
             return
         }
@@ -3134,8 +3142,7 @@ final class AppState {
         let cef = bottle.driveC.appending(path: "Program Files (x86)/Steam/bin/cef")
         // The database game the library matches this program to keeps its fix's variables, as its
         // page says, with the program's own winning (highball#486).
-        let gameID = libraryItems.first(where: { $0.pinID == pin.id }).flatMap { gameDB.entry(for: $0)?.id }
-        let gameEnvironment = pin.environment(withGame: bottle.settings.environment(forGame: gameID))
+        let gameEnvironment = pin.environment(withGame: bottle.settings.environment(forGame: entry?.id))
         runBusy(steamFirstBoot ? L("Starting Steam for the first time — it downloads and unpacks its own client") : String(format: L("Starting %@"), pin.name),
                 expected: steamFirstBoot ? L("usually 15–25 minutes; long quiet stretches are normal") : nil,
                 done: .handedOff,

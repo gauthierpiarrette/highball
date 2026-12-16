@@ -7,6 +7,21 @@ engine and renderer are captured automatically.
 **Recipes** (install/config knowledge) are CC0 data in highball-db — PR with the CLI output attached.
 Every recipe carries `lastVerified` so stale data is visible rather than silently wrong.
 
+To choose a graphics mode for one game, set the optional `gameRenderer` field at the top
+level of a `"kind": "game"` recipe. Match the recipe's `id` to the game's database row.
+Choose a mode the target engine supports (`dxmt`, `d3dmetal`, `dxvk`, `vkd3d`, or `wined3d`).
+
+The recipe overrides the environment's default for this game only. A one-time launch
+choice or the player's **Mode for this game** setting takes precedence. Reapply without
+`gameRenderer` to clear the recipe's choice.
+
+Highball ignores `gameRenderer` when the game's database row has `"nativeVulkan": true`.
+These games use Vulkan directly, so they don't need a Direct3D translation layer.
+
+The existing top-level `renderer` suggests a bottle default. A `renderer` step changes
+the whole bottle, so omit that step for a game-only fix. Older clients ignore
+`gameRenderer`.
+
 **Code**: `swift build && swift test` is the whole loop; `Scripts/make-app.sh debug` builds the app
 bundle. `Scripts/dev.sh` rebuilds that bundle and reopens it when a Swift file changes, and reopens
 it when a file in the sibling highball-db checkout changes. Ctrl+C stops the app. Steam keeps running.
