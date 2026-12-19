@@ -35,7 +35,7 @@ final class AppState {
     var selectedBottle: String?
     /// Which Settings tab to show. A deep link (the library's "Open Troubleshooting") sets it
     /// before opening the window; the TabView binds its selection to it.
-    var settingsTab: SettingsTab = .environments
+    var settingsTab: SettingsTab = .general
     var gamesByBottle: [String: [SteamGame]] = [:]
     /// The library can look empty while its first store scans are still running. Keep the
     /// connect/install empty state out of view until those scans have had a chance to populate it.
