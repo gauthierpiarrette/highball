@@ -66,6 +66,8 @@ struct SettingsView: View {
             }
         }
         .frame(minWidth: 820, minHeight: 560)
+        // Reset on close so a shortcut can still select a specific tab before opening Settings.
+        .onDisappear { state.settingsTab = .general }
         .sheet(isPresented: $state.showGPTKLicense) { GPTKLicenseSheet() }
     }
 }
