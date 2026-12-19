@@ -4,8 +4,8 @@ import HighballKit
 import Observation
 import os
 
-/// The three Settings tabs, so a deep link can select one.
-enum SettingsTab: Hashable { case environments, engine, troubleshooting }
+/// The Settings tabs, so a deep link can select one.
+enum SettingsTab: Hashable { case general, environments, engine, troubleshooting }
 
 /// A cloud-save conflict: this Mac's saves and the cloud's both changed since the last sync, so
 /// nothing moved and the player picks which copy wins (GOGSaves, EpicSaves).
@@ -35,7 +35,7 @@ final class AppState {
     var selectedBottle: String?
     /// Which Settings tab to show. A deep link (the library's "Open Troubleshooting") sets it
     /// before opening the window; the TabView binds its selection to it.
-    var settingsTab: SettingsTab = .environments
+    var settingsTab: SettingsTab = .general
     var gamesByBottle: [String: [SteamGame]] = [:]
     /// The library can look empty while its first store scans are still running. Keep the
     /// connect/install empty state out of view until those scans have had a chance to populate it.
