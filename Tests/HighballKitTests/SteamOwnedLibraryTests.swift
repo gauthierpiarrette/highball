@@ -110,6 +110,65 @@ final class SteamOwnedLibraryTests: XCTestCase {
         XCTAssertEqual(Array(parsed.keys), [570940])
     }
 
+    // MARK: The sharded database (highball#951)
+
+    /// One shard as Steam's client of December 2026 writes it: header, an 80-byte index row per
+    /// app, the key strings, then per app a 20-byte SHA-1 and its KeyValues tree.
+    private func shard(_ apps: [App], number: UInt32 = 0) -> Data {
+        let keys = ["appinfo", "appid", "common", "name", "type", "oslist", "parent"]
+        func key(_ k: String) -> [UInt8] { le(UInt32(keys.firstIndex(of: k)!)) }
+        func str(_ k: String, _ v: String) -> [UInt8] { [0x01] + key(k) + Array(v.utf8) + [0] }
+        func int(_ k: String, _ v: UInt32) -> [UInt8] { [0x02] + key(k) + le(v) }
+        func obj(_ k: String, _ body: [UInt8]) -> [UInt8] { [0x00] + key(k) + body + [0x08] }
+        var index = [UInt8](), data = [UInt8]()
+        for app in apps {
+            var common = str("name", app.name) + str("type", app.type) + str("oslist", app.oslist)
+            if let parent = app.parent { common += int("parent", parent) }
+            let entry: [UInt8] = [UInt8](repeating: 0xAB, count: 20) + obj("appinfo", int("appid", app.appid) + obj("common", common)) + [0x08]
+            var row: [UInt8] = le(app.appid) + le(UInt32(data.count)) + le(UInt32(entry.count)) + le(UInt32(64)) + le(UInt32(42_000_000))
+                + le(UInt32(1_797_600_000)) + le(UInt64(0))
+            row += [UInt8](repeating: 0, count: 80 - row.count)
+            index += row; data += entry
+        }
+        let strings: [UInt8] = keys.flatMap { Array($0.utf8) + [0] }
+        var out: [UInt8] = le(SteamAppInfo.magicShard) + le(UInt32(1)) + le(number) + le(UInt32(256)) + le(UInt32(apps.count))
+        out += le(UInt32(index.count)) + le(UInt32(keys.count)) + le(UInt32(strings.count)) + le(UInt32(data.count))
+        out += [UInt8](repeating: 0, count: 8)
+        return Data(out + index + strings + data)
+    }
+
+    func testReadsAShard() throws {
+        let parsed = try SteamAppInfo.parse(shard(apps))
+        XCTAssertEqual(parsed[1145360], SteamAppInfo.App(name: "Hades", type: "Game", oslist: "windows,macos"))
+        XCTAssertEqual(parsed.count, 4)
+        XCTAssertEqual(Array(try SteamAppInfo.parse(shard(apps), only: [570940]).keys), [570940])
+        XCTAssertEqual(try SteamAppInfo.parse(shard([])), [:], "most shards of a small library hold no app")
+        let whole = shard(apps)
+        XCTAssertThrowsError(try SteamAppInfo.parse(whole.prefix(whole.count - 10)))
+    }
+
+    /// The client of December 2026 removed appinfo.vdf for 256 shards in appcache/appinfo, and the
+    /// library then showed only installed games. Shards win over an appinfo.vdf left beside them,
+    /// a shard that doesn't read is skipped, and the change check follows the shards.
+    func testOwnedGamesFromTheShards() throws {
+        let root = try steamRoot(owned: [1145360, 570940, 1145361], appinfo: appinfo([App(appid: 1145360, name: "Old name", type: "Game")]))
+        let folder = root.appending(path: "appcache/appinfo")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try shard([apps[0], apps[2]], number: 0).write(to: folder.appending(path: "appinfo_00.vdf"))
+        try shard([apps[1]], number: 1).write(to: folder.appending(path: "appinfo_01.vdf"))
+        try Data([0x2A, 0x44, 0x56, 0x07, 1]).write(to: folder.appending(path: "appinfo_02.vdf"))   // being written
+        XCTAssertEqual(SteamOwnedLibrary.games(steamRoot: root).map(\.name), ["DARK SOULS™: REMASTERED", "Hades"])
+
+        let before = SteamOwnedLibrary.signature(steamRoot: root)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)],
+                                              ofItemAtPath: folder.appending(path: "appinfo_01.vdf").path)
+        XCTAssertNotEqual(SteamOwnedLibrary.signature(steamRoot: root), before, "a shard Steam rewrote changes the signature")
+
+        try FileManager.default.removeItem(at: folder.appending(path: "appinfo_00.vdf"))
+        try FileManager.default.removeItem(at: folder.appending(path: "appinfo_01.vdf"))
+        XCTAssertThrowsError(try SteamAppInfo.read(steamRoot: root), "no shard reads")
+    }
+
     func testRejectsUnknownAndTruncatedFiles() throws {
         XCTAssertThrowsError(try SteamAppInfo.parse(Data([1, 2, 3, 4, 5, 6, 7, 8])))
         let whole = appinfo(apps)
