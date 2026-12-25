@@ -362,11 +362,42 @@ final class RendererAvailabilityTests: EnglishCopyTestCase {
         XCTAssertNil(settings.launchRenderer(for: row, pin: pin.renderer), "a pin alone is not an explicit launch request")
         settings.gameRenderers[row.id] = .d3dmetal
         let request = settings.launchRenderer(for: row, pin: pin.renderer)
-        XCTAssertEqual(request, .dxvk)
+        XCTAssertNil(request, "a program's own mode sets the recipe's aside without becoming a request")
+        XCTAssertEqual(Renderer.choose(requested: request, gameOverride: nil, row: row.effectiveRenderer(), environmentExplicit: false,
+                                       pin: pin.renderer, environment: settings.renderer), .dxvk)
         XCTAssertEqual(pin.launching(with: request).renderer, .dxvk)
         XCTAssertEqual(settings.launchRenderer(for: row, gameOverride: .wined3d, pin: pin.renderer), .wined3d)
         XCTAssertEqual(settings.launchRenderer(for: row, requested: .dxmt, gameOverride: .wined3d, pin: pin.renderer), .dxmt)
         XCTAssertEqual(settings.launchRenderer(for: row), .d3dmetal)
+    }
+
+    /// A program set to DXVK that only has Direct3D 12 still gets the take-over when its game's
+    /// recipe has a mode. Its own mode sets the recipe's aside without becoming a launch request,
+    /// which the take-over leaves alone (highball#138, #139; the review of highball#929).
+    func testAProgramsOwnModeStillGivesWayToDirect3D12WhenItsGameHasARecipeMode() throws {
+        let full = try engine(accepted: true)
+        var settings = bottle(renderer: .dxmt).settings
+        settings.gameRenderers["one"] = .dxmt
+        let pin = Pin(name: "One", path: "One.exe", renderer: .dxvk)
+        let row = try JSONDecoder().decode(GameDBEntry.self, from: Data("""
+        {"id":"one","title":"One","status":"community"}
+        """.utf8))
+        // What AppState.launch(_:in:renderer:) does for a Library Play of the program.
+        func play(gameOverride: Renderer? = nil) -> Renderer? {
+            var renderer = settings.launchRenderer(for: row, gameOverride: gameOverride, pin: pin.renderer)
+            let wanted = Renderer.choose(requested: renderer, gameOverride: gameOverride, row: row.effectiveRenderer(),
+                                         environmentExplicit: settings.rendererExplicit, pin: pin.renderer,
+                                         environment: settings.renderer, nativeVulkan: row.nativeVulkan == true)
+            if let instead = Renderer.direct3D12TakeOver(chosen: wanted, requested: renderer, gameOverride: gameOverride,
+                                                         row: row.effectiveRenderer(), environmentExplicit: settings.rendererExplicit,
+                                                         nativeVulkan: row.nativeVulkan == true, engine: full,
+                                                         programNeedsDirect3D12: { true }) {
+                renderer = instead
+            }
+            return pin.launching(with: renderer).renderer
+        }
+        XCTAssertEqual(play(), .d3dmetal, "the program's DXVK has no Direct3D 12, so the take-over decides, not the recipe's DXMT")
+        XCTAssertEqual(play(gameOverride: .dxvk), .dxvk, "the player's Mode for this game still stands")
     }
 
     func testSavedModesWithoutALicencePromptFallBackToTheEnvironment() throws {

@@ -524,9 +524,12 @@ public struct BottleSettings: Codable, Sendable {
     /// program choices both take priority over a mode supplied by a recipe.
     public func launchRenderer(for entry: GameDBEntry?, requested: Renderer? = nil,
                                gameOverride: Renderer? = nil, pin: Renderer? = nil) -> Renderer? {
-        // Without a recipe mode, leave the pin to the usual row and Direct3D 12 checks.
-        let recipeMode = entry.flatMap { gameRenderers[$0.id] }
-        return Renderer.launchRequest(requested: requested, gameOverride: gameOverride ?? recipeMode.map { pin ?? $0 },
+        // A program with its own mode sets the recipe's aside, and its mode is not made a request:
+        // it reaches Renderer.choose as a pin, as it did before recipes had modes, and the launch
+        // keeps it (Pin.launching(with: nil)). As a request it stopped the Direct3D 12 take-over,
+        // so a program set to DXVK that only has Direct3D 12 launched on DXVK (highball#138, #139).
+        let recipeMode = pin == nil ? entry.flatMap { gameRenderers[$0.id] } : nil
+        return Renderer.launchRequest(requested: requested, gameOverride: gameOverride ?? recipeMode,
                                       nativeVulkan: entry?.nativeVulkan == true)
     }
 

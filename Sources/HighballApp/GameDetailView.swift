@@ -81,8 +81,10 @@ struct GameDetailView: View {
     }
     private var verdict: GamePageCopy.Verdict { GamePageCopy.verdict(entry, myChip: state.machineChip) }
     /// Show the mode Play will sync, even before the first launch after a database update.
+    /// A program with its own mode launches with it, not with the fix's (BottleSettings.launchRenderer),
+    /// so the plan and the Mode for this game picker do not name the fix's mode for it.
     private var recipeRenderer: Renderer? {
-        guard entry?.nativeVulkan != true else { return nil }
+        guard entry?.nativeVulkan != true, state.pin(for: item)?.renderer == nil else { return nil }
         guard let recipe = fixRecipe else { return bottle?.settings.launchRenderer(for: entry) }
         guard !recipe.isOptIn || bottle?.settings.recipes.contains(recipe.id) == true else { return nil }
         return recipe.gameRenderer

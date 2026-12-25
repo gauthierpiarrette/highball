@@ -898,7 +898,7 @@ final class AppState {
             case .notShipped, .needsMacOS:
                 // The mode the game's recipe names comes first: the per-game mode a player chose on another route
                 // follows the game to an engine that lacks it (D3DMetal, on the native arm64 line).
-                let named = [bottle.settings.launchRenderer(for: entry), fixRecipe(for: item)?.renderer]
+                let named = [bottle.settings.launchRenderer(for: entry, pin: pinMode), fixRecipe(for: item)?.renderer]
                     .compactMap { $0 }.first { $0.availability(in: engine) == .available }
                 let instead = named ?? Renderer.fallback(for: wanted, in: engine)
                 appendLog("\(item.title): \(wanted.unavailableReason(in: engine) ?? "") Playing with \(GamePageCopy.plainName(instead)).")
