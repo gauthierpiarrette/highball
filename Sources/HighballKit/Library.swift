@@ -463,6 +463,37 @@ public enum LibraryIndex {
         return items.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
+    /// The database id of the game whose install folder holds a program started on its own, so the
+    /// program gets the variables Play gives that game (highball#371: a game's launcher, or its
+    /// exe started with Run a Windows program, went without them). `folders` pairs each library
+    /// game's folder in the program's environment with its database id. Links are resolved and
+    /// case is ignored, as the Mac's disks compare names, and a folder counts whole, so "Foo" does
+    /// not hold "Foo Old/x.exe". When several folders hold the program the deepest one wins, and
+    /// two games sharing that folder leave the program without either, since nothing tells which
+    /// of them it belongs to.
+    public static func game(holding program: URL, among folders: [(folder: URL, gameID: String)]) -> String? {
+        func key(_ url: URL) -> String {
+            let path = url.standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
+            return path.hasSuffix("/") ? path : path + "/"
+        }
+        // The folder the program sits in, resolved, rather than the file: a program reached
+        // through a link in the game's folder still sits there.
+        let place = key(program.deletingLastPathComponent())
+        let holding = folders.map { (key($0.folder), $0.gameID) }.filter { $0.0 != "/" && place.hasPrefix($0.0) }
+        guard let deepest = holding.map(\.0.count).max() else { return nil }
+        let games = Set(holding.filter { $0.0.count == deepest }.map(\.1))
+        return games.count == 1 ? games.first : nil
+    }
+
+    /// The database game whose variables a program's launch carries: its own row when the library
+    /// matches it to one (highball#486), else the game whose folder holds it (highball#371). The
+    /// folders are only gathered when the program has no row, since that reads the disk.
+    public static func gameForVariables(ownRow: String?, program: URL,
+                                        folders: () -> [(folder: URL, gameID: String)]) -> String? {
+        if let ownRow { return ownRow }
+        return game(holding: program, among: folders())
+    }
+
     /// What an environment holds, for its card in Settings: every Steam game installed in it,
     /// whether or not the library homes that game's tile there (one tile per game, highball#264),
     /// plus the programs and Epic games that live in it. Games the account owns but has not

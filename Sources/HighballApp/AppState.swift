@@ -2642,6 +2642,24 @@ final class AppState {
         return FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDir) && isDir.boolValue ? folder : nil
     }
 
+    /// The install folders of the library's games in an environment, each with its database row's
+    /// id, for a program started there that has no row of its own (LibraryIndex.game(holding:among:),
+    /// highball#371). A game homed in another environment counts by its copy in this one. Programs
+    /// added by hand are not games here: their folder is wherever their file is.
+    func gameFolders(in bottle: Bottle) -> [(folder: URL, gameID: String)] {
+        libraryItems.compactMap { item in
+            guard item.bottleName == bottle.name || item.otherBottles.contains(bottle.name) else { return nil }
+            let folder: URL?
+            switch item.source {
+            case .steam, .epic, .gog: folder = programFolder(for: item.homed(in: bottle.name))
+            case .battlenet: folder = battleNetGame(for: item, in: bottle.name)?.folder
+            case .pin: folder = nil
+            }
+            guard let folder, let id = gameDB.entry(for: item)?.id else { return nil }
+            return (folder, id)
+        }
+    }
+
     /// Emulated display mode changes for a program (`DisplayModeEmulation`): the bottle's
     /// registry is the state, `registryVersion` makes views re-read it after a write.
     private(set) var registryVersion = 0
@@ -3360,8 +3378,14 @@ final class AppState {
             atPath: bottle.driveC.appending(path: "Program Files (x86)/Steam/bin/cef").path)
         let cef = bottle.driveC.appending(path: "Program Files (x86)/Steam/bin/cef")
         // The database game the library matches this program to keeps its fix's variables, as its
-        // page says, with the program's own winning (highball#486).
-        let gameEnvironment = pin.environment(withGame: bottle.settings.environment(forGame: entry?.id))
+        // page says, with the program's own winning (highball#486). A program with no row of its
+        // own that sits in the folder of a library game in this environment (the game's launcher,
+        // or its exe started with Run a Windows program) gets that game's variables the same way;
+        // its mode stays its own (highball#371).
+        let gameID = LibraryIndex.gameForVariables(ownRow: entry?.id, program: pin.executableURL(driveC: bottle.driveC)) {
+            gameFolders(in: bottle)
+        }
+        let gameEnvironment = pin.environment(withGame: bottle.settings.environment(forGame: gameID))
         runBusy(steamFirstBoot ? L("Starting Steam for the first time — it downloads and unpacks its own client") : String(format: L("Starting %@"), pin.name),
                 expected: steamFirstBoot ? L("usually 15–25 minutes; long quiet stretches are normal") : nil,
                 done: .handedOff,
