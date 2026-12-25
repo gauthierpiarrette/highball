@@ -17,12 +17,6 @@ public enum NativeGameWindow: String, CaseIterable, Codable, Sendable {
         return mode(userReg: text, executable: executable)
     }
 
-    public static func hasLegacyOverrides(in bottle: Bottle) -> Bool {
-        guard let data = try? Data(contentsOf: bottle.url.appending(path: "user.reg"), options: .mappedIfSafe),
-              let text = String(data: data, encoding: .utf8) else { return false }
-        return text.range(of: #""NativeGameWindow"="(?:y|free)""#, options: [.regularExpression, .caseInsensitive]) != nil
-    }
-
     static func mode(userReg: String, executable: URL) -> Self? {
         let value = RegistryText.value(in: userReg, key: registryPath(for: executable), name: valueName)
         return Self.allCases.first { value?.lowercased() == "\"\($0.rawValue)\"" }

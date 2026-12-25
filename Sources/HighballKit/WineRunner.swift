@@ -353,12 +353,19 @@ public struct WineRunner: Sendable {
         // First, while no server holds the hive: the syncs below start the environment's server.
         let linkedSteamView = (try? SteamRegistryView.repair(prefix: bottle.url)) == true
         let prefixVersion = Self.prefixWindowsVersion(prefix: bottle.url)
-        try await clearUnsupportedNativeFeatures()
+        var note = headerNote
+        do {
+            try await clearUnsupportedNativeFeatures()
+        } catch {
+            try Task.checkCancellation()
+            let text = "Could not clean up native game settings for \(bottle.name): \(error.localizedDescription)"
+            onOutput?("note: \(text)")
+            note = [note, text].compactMap { $0 }.joined(separator: "; ")
+        }
         await syncMacFontSubstitutes()
         await syncDllOverridesRegistry()
         await syncEngineAppDefaults(renderer: renderer ?? bottle.settings.renderer)
         await syncKeyboardRegistry()
-        var note = headerNote
         if linkedSteamView {
             let text = "linked HKCU\\Software\\Wow6432Node\\Valve to Software\\Valve so 32-bit lookups find Steam (Rockstar launcher error 113)"
             onOutput?("note: \(text)")

@@ -1439,11 +1439,6 @@ final class AppState {
             Task {
                 do {
                     try await runner.clearUnsupportedNativeFeatures()
-                    if engine.manifest.nativeGameWindow != true || engine.manifest.isNativeARM64 {
-                        let legacy = await Task.detached { NativeGameWindow.hasLegacyOverrides(in: bottle) }.value
-                        if legacy { legacyWindowBottles.insert(bottle.name) }
-                        else { legacyWindowBottles.remove(bottle.name) }
-                    }
                     if engine.manifest.nativeGameIdentity == true && !engine.manifest.isNativeARM64 {
                         try await SteamGameIdentity.shared.pruneUninstalled(in: bottle, installed: installed)
                     }
@@ -2743,7 +2738,6 @@ final class AppState {
         setDisplayModeEmulation(on, in: bottle, executables: programExecutables(for: item))
     }
 
-    private var legacyWindowBottles: Set<String> = []
     private var nativeGameWindowCache: [String: (modified: Date, mode: NativeGameWindow?)] = [:]
     @ObservationIgnored private var nativeGameWindowWritten: [String: (at: Date, mode: NativeGameWindow)] = [:]
 
@@ -2754,8 +2748,7 @@ final class AppState {
     }
 
     func nativeGameWindow(for item: LibraryItem) -> NativeGameWindow? {
-        let supported = supportsNativeGameWindow(for: item)
-        guard let name = item.bottleName, supported || legacyWindowBottles.contains(name),
+        guard supportsNativeGameWindow(for: item), let name = item.bottleName,
               let bottle = bottles.first(where: { $0.name == name }), let exe = programExecutable(for: item) else { return nil }
         _ = registryVersion
         let reg = bottle.url.appending(path: "user.reg")
@@ -2770,15 +2763,12 @@ final class AppState {
             configured = NativeGameWindow.configured(in: bottle, executable: exe)
             nativeGameWindowCache[key] = (modified, configured)
         }
-        if supported { return configured ?? .standard }
-        // Unmarked settings from older versions may also have been set by hand. Keep an
-        // explicit reset available without offering a new opt-in on an unsupported engine.
-        return configured == .standard ? nil : configured
+        return configured ?? .standard
     }
 
     func setNativeGameWindow(_ mode: NativeGameWindow, for item: LibraryItem) {
         guard let name = item.bottleName, let bottle = bottles.first(where: { $0.name == name }),
-              let engine = engine(for: bottle), mode == .standard || supportsNativeGameWindow(for: item),
+              let engine = engine(for: bottle), engine.manifest.nativeGameWindow == true, !engine.manifest.isNativeARM64,
               let exe = programExecutable(for: item) else { return }
         let key = bottle.name + "|" + exe.lastPathComponent.lowercased()
         runBusy(L("Saving window mode")) {
