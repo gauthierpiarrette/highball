@@ -105,7 +105,7 @@ struct GameDetailView: View {
     }
 
     /// What the ActiveUser task depends on: the Steam game's environment, whether its Steam runs,
-    /// and whether more than one account uses it.
+    /// and whether more than one account uses the Steams that hold the game (steamAccounts(for:)).
     private struct AccountWatch: Equatable {
         let bottle: String?
         let running: Bool
@@ -115,7 +115,7 @@ struct GameDetailView: View {
     private var accountWatch: AccountWatch {
         let name = item.source == .steam && item.steamAppID != nil ? item.bottleName : nil
         return AccountWatch(bottle: name, running: name.map { state.steamClients.contains($0) } ?? false,
-                            severalAccounts: name.map { (state.steamAccountsByBottle[$0]?.count ?? 0) > 1 } ?? false)
+                            severalAccounts: name != nil && state.steamAccounts(for: item).count > 1)
     }
 
     /// Who installed this Steam game, and whether Steam is signed in, or signed in last, to an
@@ -124,7 +124,8 @@ struct GameDetailView: View {
     private func accountNote(_ owners: SteamAccounts.Owners?) -> SteamAccounts.GameNote? {
         guard item.source == .steam, let name = item.bottleName, let read = activeUserRead, read.bottle == name else { return nil }
         return SteamAccounts.note(installedBy: state.steamInstaller(for: item),
-                                  accounts: state.steamAccountsByBottle[name] ?? [], activeUser: read.user,
+                                  accounts: state.steamAccountsByBottle[name] ?? [], known: state.steamAccounts(for: item),
+                                  activeUser: read.user,
                                   steamRunning: state.steamClients.contains(name),
                                   owners: owners?.reason == .unknown ? nil : owners?.accounts)
     }
@@ -230,8 +231,8 @@ struct GameDetailView: View {
         }
         // Which account Steam is signed in to, for accountNote. Only that is read here: the install
         // records and accounts are already in the app's state. Read with more than one account
-        // only, again every few seconds while Steam runs (switching accounts happens in Steam),
-        // and once more when it starts or quits.
+        // among the Steams holding the game only, again every few seconds while Steam runs
+        // (switching accounts happens in Steam), and once more when it starts or quits.
         .task(id: accountWatch) {
             let watch = accountWatch
             guard let name = watch.bottle, watch.severalAccounts,
@@ -390,7 +391,7 @@ struct GameDetailView: View {
             row(L("Source"), item.source == .steam ? "Steam" : item.source == .epic ? "Epic Games"
                 : item.source == .gog ? "GOG" : item.source == .battlenet ? "Battle.net" : L("Windows program"))
             let owners = state.steamOwners(for: item)
-            if let owners, (state.steamAccountsByBottle[item.bottleName ?? ""]?.count ?? 0) > 1 { steamAccountRow(owners) }
+            if let owners, state.steamAccounts(for: item).count > 1 { steamAccountRow(owners) }
             if let note = accountNote(owners) {
                 VStack(alignment: .leading, spacing: 6) {
                     row(L("Installed by"), note.installedBy.displayName)
@@ -1250,11 +1251,13 @@ struct GameDetailView: View {
     }
 
     /// Whose Steam game this is, by profile name, and why Highball thinks so; the menu sets it.
-    /// Shown with more than one account on its Steam, also when Highball has no sign of whose it is
-    /// (SteamAccounts.Owners), so the player can say.
+    /// Shown with more than one account among the Steams holding it (its own and its other
+    /// copies'), also when Highball has no sign of whose it is (SteamAccounts.Owners), so the
+    /// player can say.
     private func steamAccountRow(_ owners: SteamAccounts.Owners) -> some View {
-        // The accounts of this game's own Steam: another environment's are no answer here.
-        let accounts = state.steamAccountsByBottle[item.bottleName ?? ""] ?? []
+        // The accounts of the Steams that hold this game, its other copies' included: an account
+        // no copy's Steam has seen is no answer here.
+        let accounts = state.steamAccounts(for: item)
         let names = owners.reason == .unknown ? [L("Any account")]
             : owners.accounts.compactMap { state.steamAccountName($0) }.sorted()
         let why: String = switch owners.reason {

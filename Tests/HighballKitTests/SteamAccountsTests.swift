@@ -100,6 +100,40 @@ final class SteamAccountsTests: XCTestCase {
         XCTAssertEqual(SteamAccounts.note(installedBy: alder, accounts: accounts, activeUser: nil, steamRunning: true)?.signedInNow, false)
     }
 
+    /// A copy carried from another environment keeps its installer. The Steam Play uses knows
+    /// only Alder, the copies' Steams know Birch too, and Birch installed it: the page names Birch
+    /// and warns that Steam is signed in as Alder, where before it said nothing (discussion #902).
+    func testGameNoteWarnsWhenPlaysSteamNeverSawTheOwner() {
+        let accounts = SteamAccounts.parse(loginUsers: loginUsers)
+        let alder: UInt64 = 76561198000000001, birch: UInt64 = 76561198000000002
+        let alderOnly = accounts.filter { $0.id == alder }
+        XCTAssertNil(SteamAccounts.note(installedBy: birch, accounts: alderOnly, activeUser: alder, steamRunning: true),
+                     "the tile's own Steam alone has nothing to say")
+        let note = SteamAccounts.note(installedBy: birch, accounts: alderOnly, known: accounts, activeUser: alder,
+                                      steamRunning: true, owners: [birch])
+        XCTAssertEqual(note?.installedBy.displayName, "Birch")
+        XCTAssertEqual(note?.otherAccount?.displayName, "Alder")
+        XCTAssertEqual(note?.signedInNow, true)
+        XCTAssertNil(SteamAccounts.note(installedBy: birch, accounts: alderOnly, known: accounts, activeUser: alder,
+                                        steamRunning: true, owners: [alder, birch])?.otherAccount,
+                     "the player says Alder has it too")
+        XCTAssertNil(SteamAccounts.note(installedBy: birch, accounts: alderOnly, known: alderOnly, activeUser: alder,
+                                        steamRunning: true), "one account across every copy's Steam")
+        XCTAssertNil(SteamAccounts.note(installedBy: 76561198000000009, accounts: alderOnly, known: accounts,
+                                        activeUser: alder, steamRunning: true),
+                     "an installer no Steam holding a copy knows is not named")
+    }
+
+    /// The page names the first install record a Steam holding a copy knows, in the copies' order,
+    /// so a record whose account is gone does not hide another copy's installer.
+    func testTheInstallerIsTheFirstRecordASteamKnows() {
+        let alder: UInt64 = 76561198000000001, birch: UInt64 = 76561198000000002, gone: UInt64 = 76561198000000009
+        XCTAssertEqual(SteamAccounts.installer(among: [alder, birch], known: [alder, birch]), alder, "the tile's own copy first")
+        XCTAssertEqual(SteamAccounts.installer(among: [gone, birch], known: [alder, birch]), birch)
+        XCTAssertEqual(SteamAccounts.installer(among: [gone], known: [alder]), gone, "still the record when no Steam knows any")
+        XCTAssertNil(SteamAccounts.installer(among: [], known: [alder]))
+    }
+
     /// The player's own answer to whose a game is decides whom the warning is about.
     func testGameNoteGoesByThePlayersChoice() {
         let accounts = SteamAccounts.parse(loginUsers: loginUsers)
@@ -119,21 +153,63 @@ final class SteamAccountsTests: XCTestCase {
     func testOwnersComeFromTheChoiceElseEverySign() {
         let alder: UInt64 = 76561198000000001, birch: UInt64 = 76561198000000002
         let both: Set<UInt64> = [alder, birch]
-        XCTAssertEqual(SteamAccounts.owners(appID: 7, installedBy: alder, added: [7: birch], chosen: [:], present: both),
+        XCTAssertEqual(SteamAccounts.owners(appID: 7, installedBy: [alder], added: [7: birch], chosen: [:], present: both),
                        SteamAccounts.Owners(accounts: [alder, birch], reason: .installed))
-        XCTAssertEqual(SteamAccounts.owners(appID: 9, installedBy: nil, added: [9: alder], chosen: [:], present: both),
+        XCTAssertEqual(SteamAccounts.owners(appID: 9, installedBy: [], added: [9: alder], chosen: [:], present: both),
                        SteamAccounts.Owners(accounts: [alder], reason: .added))
-        XCTAssertEqual(SteamAccounts.owners(appID: 7, installedBy: alder, added: [:], chosen: [7: [birch]], present: both),
+        XCTAssertEqual(SteamAccounts.owners(appID: 7, installedBy: [alder], added: [:], chosen: [7: [birch]], present: both),
                        SteamAccounts.Owners(accounts: [birch], reason: .chosen))
+    }
+
+    /// A game installed in two environments by two accounts is both accounts'.
+    func testEveryCopysInstallerCounts() {
+        let alder: UInt64 = 76561198000000001, birch: UInt64 = 76561198000000002
+        XCTAssertEqual(SteamAccounts.owners(appID: 7, installedBy: [alder, birch], added: [:], chosen: [:], present: [alder, birch]),
+                       SteamAccounts.Owners(accounts: [alder, birch], reason: .installed))
+        XCTAssertEqual(SteamAccounts.owners(appID: 7, installedBy: [birch], added: [7: alder], chosen: [:], present: [alder, birch]),
+                       SteamAccounts.Owners(accounts: [alder, birch], reason: .installed))
+    }
+
+    /// One tile stands for every copy, so the accounts it is looked among are those of every Steam
+    /// that holds it, once each, newest sign-in first.
+    func testATilesAccountsAreThoseOfEveryCopysSteam() {
+        let alder = SteamAccount(id: 76561198000000001, displayName: "Alder", lastSignIn: Date(timeIntervalSince1970: 100))
+        let alderLater = SteamAccount(id: 76561198000000001, displayName: "Alder", lastSignIn: Date(timeIntervalSince1970: 300))
+        let birch = SteamAccount(id: 76561198000000002, displayName: "Birch", lastSignIn: Date(timeIntervalSince1970: 200))
+        let byBottle = ["Games": [alder], "Demos": [birch, alderLater], "Other": [SteamAccount(id: 76561198000000003, displayName: "Cedar")]]
+        XCTAssertEqual(SteamAccounts.accounts(in: ["Games"], byBottle: byBottle).map(\.displayName), ["Alder"])
+        XCTAssertEqual(SteamAccounts.accounts(in: ["Games", "Demos"], byBottle: byBottle).map(\.displayName), ["Alder", "Birch"])
+        XCTAssertEqual(SteamAccounts.accounts(in: ["Games", "Demos"], byBottle: byBottle).first?.lastSignIn,
+                       Date(timeIntervalSince1970: 300), "an account in two environments is listed once, at its newest sign-in")
+        XCTAssertEqual(SteamAccounts.accounts(in: ["Games", "Gone"], byBottle: byBottle).map(\.displayName), ["Alder"],
+                       "an environment with no Steam accounts adds none")
+    }
+
+    /// Discussion #902: a demo installed by Birch in Demos, played once from a copy in Wine 11,
+    /// whose Steam only Alder signed in to. The tile now lives in Wine 11, and while that copy
+    /// carries Birch's install record and nothing of Alder's, it stays Birch's, the player's choice
+    /// of Birch included, because Demos' Steam still holds it. A sign of Alder on the Wine 11 copy
+    /// would make it both accounts' until the player picks one.
+    func testAGameStaysItsAccountsWhenTheTileMovesToAnotherCopy() {
+        let alder = SteamAccount(id: 76561198000000001, displayName: "Alder"), birch = SteamAccount(id: 76561198000000002, displayName: "Birch")
+        let byBottle = ["Wine 11": [alder], "Demos": [birch]]
+        let onlyHome = Set(SteamAccounts.accounts(in: ["Wine 11"], byBottle: byBottle).map(\.id))
+        let everyCopy = Set(SteamAccounts.accounts(in: ["Wine 11", "Demos"], byBottle: byBottle).map(\.id))
+        XCTAssertEqual(SteamAccounts.owners(appID: 5, installedBy: [birch.id], added: [:], chosen: [:], present: onlyHome),
+                       SteamAccounts.Owners(accounts: [alder.id], reason: .unknown), "the old way: the tile's own Steam alone")
+        XCTAssertEqual(SteamAccounts.owners(appID: 5, installedBy: [birch.id], added: [:], chosen: [:], present: everyCopy),
+                       SteamAccounts.Owners(accounts: [birch.id], reason: .installed))
+        XCTAssertEqual(SteamAccounts.owners(appID: 5, installedBy: [], added: [:], chosen: [5: [birch.id]], present: everyCopy),
+                       SteamAccounts.Owners(accounts: [birch.id], reason: .chosen))
     }
 
     /// No sign of whose a game is (it arrived before Highball first looked, or its install record
     /// says LastOwner 0): every account's, so no account's filter drops it and its page can set it.
     func testAGameWithNoSignIsAnyAccounts() {
         let alder: UInt64 = 76561198000000001, birch: UInt64 = 76561198000000002
-        XCTAssertEqual(SteamAccounts.owners(appID: 10, installedBy: nil, added: [:], chosen: [:], present: [alder, birch]),
+        XCTAssertEqual(SteamAccounts.owners(appID: 10, installedBy: [], added: [:], chosen: [:], present: [alder, birch]),
                        SteamAccounts.Owners(accounts: [alder, birch], reason: .unknown))
-        XCTAssertEqual(SteamAccounts.owners(appID: 10, installedBy: nil, added: [11: alder], chosen: [11: [birch]], present: [alder, birch]),
+        XCTAssertEqual(SteamAccounts.owners(appID: 10, installedBy: [], added: [11: alder], chosen: [11: [birch]], present: [alder, birch]),
                        SteamAccounts.Owners(accounts: [alder, birch], reason: .unknown), "another game's signs are not this one's")
     }
 
@@ -142,15 +218,15 @@ final class SteamAccountsTests: XCTestCase {
     func testAnAccountThatLeftTrapsNoGame() {
         let alder: UInt64 = 76561198000000001, birch: UInt64 = 76561198000000002, gone: UInt64 = 76561198000000009
         let present: Set<UInt64> = [alder, birch]
-        XCTAssertEqual(SteamAccounts.owners(appID: 7, installedBy: alder, added: [:], chosen: [7: [gone]], present: present),
+        XCTAssertEqual(SteamAccounts.owners(appID: 7, installedBy: [alder], added: [:], chosen: [7: [gone]], present: present),
                        SteamAccounts.Owners(accounts: [alder], reason: .installed), "the choice gives way to the signs")
-        XCTAssertEqual(SteamAccounts.owners(appID: 7, installedBy: nil, added: [:], chosen: [7: [gone, birch]], present: present),
+        XCTAssertEqual(SteamAccounts.owners(appID: 7, installedBy: [], added: [:], chosen: [7: [gone, birch]], present: present),
                        SteamAccounts.Owners(accounts: [birch], reason: .chosen), "what is left of the choice stands")
-        XCTAssertEqual(SteamAccounts.owners(appID: 7, installedBy: gone, added: [7: birch], chosen: [:], present: present),
+        XCTAssertEqual(SteamAccounts.owners(appID: 7, installedBy: [gone], added: [7: birch], chosen: [:], present: present),
                        SteamAccounts.Owners(accounts: [birch], reason: .added), "the reason is a present account's")
-        XCTAssertEqual(SteamAccounts.owners(appID: 7, installedBy: gone, added: [7: gone], chosen: [7: [gone]], present: present),
+        XCTAssertEqual(SteamAccounts.owners(appID: 7, installedBy: [gone], added: [7: gone], chosen: [7: [gone]], present: present),
                        SteamAccounts.Owners(accounts: present, reason: .unknown))
-        XCTAssertEqual(SteamAccounts.owners(appID: 7, installedBy: alder, added: [:], chosen: [7: []], present: present),
+        XCTAssertEqual(SteamAccounts.owners(appID: 7, installedBy: [alder], added: [:], chosen: [7: []], present: present),
                        SteamAccounts.Owners(accounts: [alder], reason: .installed), "an empty choice is no choice")
     }
 

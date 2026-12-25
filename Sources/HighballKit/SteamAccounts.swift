@@ -59,7 +59,8 @@ public enum SteamAccounts {
     }
 
     /// What a Steam game's page says about accounts, or nil when there is nothing worth saying:
-    /// one account on this Steam, or no record of who installed the game.
+    /// one account across the Steams that hold the game (or on Play's Steam when note is not given
+    /// `known`), or no record of who installed it that one of those Steams knows.
     public struct GameNote: Sendable, Equatable {
         public let installedBy: SteamAccount
         /// The account Steam is signed in to, or signed in to last when it is not, when that one
@@ -75,9 +76,14 @@ public enum SteamAccounts {
     /// the account signed in last is loginusers.vdf's newest. The accounts that have the game are
     /// `owners`, as the Account row shows them (the player's choice, else every sign), else the
     /// installer; the warning names the current account only when it is not among them.
-    public static func note(installedBy owner: UInt64?, accounts: [SteamAccount], activeUser: UInt64?,
-                            steamRunning: Bool, owners: Set<UInt64>? = nil) -> GameNote? {
-        guard accounts.count > 1, let owner, let installer = accounts.first(where: { $0.id == owner }) else { return nil }
+    /// `accounts` are the Steam that Play uses, the tile's own; `known`, when given, are those of
+    /// every Steam holding a copy (accounts(in:byBottle:)), which decide whether there is anything
+    /// to say and name the installer: a copy carried from another environment keeps its installer,
+    /// whom a one-account Steam that never saw them must still be warned about.
+    public static func note(installedBy owner: UInt64?, accounts: [SteamAccount], known: [SteamAccount]? = nil,
+                            activeUser: UInt64?, steamRunning: Bool, owners: Set<UInt64>? = nil) -> GameNote? {
+        let named = known ?? accounts
+        guard named.count > 1, let owner, let installer = named.first(where: { $0.id == owner }) else { return nil }
         let active = activeUser.flatMap { id in accounts.first { $0.id == id } }
         let current = active ?? (activeUser == nil ? accounts.first : nil)
         let haveIt: Set<UInt64> = owners.flatMap { $0.isEmpty ? nil : $0 } ?? [owner]
@@ -141,15 +147,43 @@ extension SteamAccounts {
     /// Whose a game is among `present`, the accounts in loginusers.vdf now. An account that has
     /// left it counts for nothing: a choice of only such accounts gives way to the signs, and a
     /// game with no sign of a present account is `unknown`, so it never drops out of every
-    /// account's filter, and its page still offers to set it.
-    public static func owners(appID: Int, installedBy: UInt64?, added: [Int: UInt64],
+    /// account's filter, and its page still offers to set it. `installedBy` holds every copy's
+    /// installer: a game installed in two environments by two accounts is both accounts'.
+    public static func owners(appID: Int, installedBy: Set<UInt64>, added: [Int: UInt64],
                               chosen: [Int: Set<UInt64>], present: Set<UInt64>) -> Owners {
         if let picked = chosen[appID]?.intersection(present), !picked.isEmpty { return Owners(accounts: picked, reason: .chosen) }
-        var accounts = Set<UInt64>()
-        var reason: Owners.Reason?
-        if let installedBy, present.contains(installedBy) { accounts.insert(installedBy); reason = .installed }
+        var accounts = installedBy.intersection(present)
+        var reason: Owners.Reason? = accounts.isEmpty ? nil : .installed
         if let adder = added[appID], present.contains(adder) { accounts.insert(adder); reason = reason ?? .added }
         return reason.map { Owners(accounts: accounts, reason: $0) } ?? Owners(accounts: present, reason: .unknown)
+    }
+}
+
+extension SteamAccounts {
+    /// The accounts of the Steams that hold a game, once each, newest sign-in first: its own
+    /// environment's and those of its other copies (LibraryItem.otherBottles). One tile stands for
+    /// every copy, so whose it is cannot hang on which copy the tile shows: a game installed by
+    /// one account in a second environment stayed that account's only while the tile lived there,
+    /// and fell to another account, the player's own choice included, once Play moved it to an
+    /// environment whose Steam never saw that account (highball discussion #902).
+    public static func accounts(in bottles: [String], byBottle: [String: [SteamAccount]]) -> [SteamAccount] {
+        var newest: [UInt64: SteamAccount] = [:]
+        for account in bottles.flatMap({ byBottle[$0] ?? [] }) {
+            if let kept = newest[account.id], (kept.lastSignIn ?? .distantPast) >= (account.lastSignIn ?? .distantPast) { continue }
+            newest[account.id] = account
+        }
+        return newest.values.sorted {
+            let a = $0.lastSignIn ?? .distantPast, b = $1.lastSignIn ?? .distantPast
+            return a != b ? a > b : $0.id < $1.id
+        }
+    }
+
+    /// Which of a game's install records names its installer, in the order given (the tile's own
+    /// copy first): the first whose account one of the Steams holding a copy knows, else the first.
+    /// A record can outlive its account, and the page cannot name an account no Steam lists, so a
+    /// later copy's known installer is worth more than an unknown first one.
+    public static func installer(among records: [UInt64], known: Set<UInt64>) -> UInt64? {
+        records.first(where: known.contains) ?? records.first
     }
 }
 

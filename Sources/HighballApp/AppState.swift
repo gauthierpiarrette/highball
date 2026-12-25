@@ -414,21 +414,41 @@ final class AppState {
     }
 
     /// Whose a Steam game is, as far as this Mac can tell (SteamAccounts.owners), among the
-    /// accounts of its environment's Steam; every one of them when there is no sign (`.unknown`).
-    /// nil with fewer than two accounts across this Mac, for a game outside an environment
-    /// (Steam for Mac's) and for one that is not Steam's.
+    /// accounts of the Steams that hold it (steamAccounts(for:)), with every copy's installer;
+    /// every one of those accounts when there is no sign (`.unknown`). nil with fewer than two
+    /// accounts across this Mac, when no Steam holding it has an account yet, and for a game that
+    /// is not Steam's. Runs for every tile while the library's account filter is on, so it unions
+    /// the cached id sets instead of building account lists.
     func steamOwners(for item: LibraryItem) -> SteamAccounts.Owners? {
-        guard item.source == .steam, steamAccountIDs.count > 1, let appID = item.steamAppID,
-              let present = item.bottleName.flatMap({ steamAccountIDsByBottle[$0] }), !present.isEmpty else { return nil }
-        return SteamAccounts.owners(appID: appID, installedBy: steamInstaller(for: item), added: steamAddedBy,
+        guard item.source == .steam, steamAccountIDs.count > 1, let appID = item.steamAppID else { return nil }
+        let homes = steamHomes(for: item)
+        let present = homes.reduce(into: Set<UInt64>()) { $0.formUnion(steamAccountIDsByBottle[$1] ?? []) }
+        guard !present.isEmpty else { return nil }
+        let installers = Set(homes.compactMap { steamInstallers[$0]?[appID] })
+        return SteamAccounts.owners(appID: appID, installedBy: installers, added: steamAddedBy,
                                     chosen: steamBook.chosen, present: present)
     }
 
-    /// Who installed a Steam game: its own environment's record first (a second copy elsewhere
-    /// may have another installer), else any environment's.
+    /// The environments holding a Steam game: the tile's own first, then its other copies'.
+    func steamHomes(for item: LibraryItem) -> [String] {
+        ([item.bottleName].compactMap { $0 } + item.otherBottles).reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
+    }
+
+    /// The accounts of the Steams that hold a game (SteamAccounts.accounts(in:byBottle:)): what
+    /// the Account row offers and whose games the library's account filter looks among.
+    func steamAccounts(for item: LibraryItem) -> [SteamAccount] {
+        SteamAccounts.accounts(in: steamHomes(for: item), byBottle: steamAccountsByBottle)
+    }
+
+    /// Who installed a Steam game, for its page (SteamAccounts.installer(among:known:)): the
+    /// install records of the copies in steamHomes order, the tile's own first, then any other
+    /// environment's by name, so the page names the same account at every launch.
     func steamInstaller(for item: LibraryItem) -> UInt64? {
         guard let appID = item.steamAppID else { return nil }
-        return item.bottleName.flatMap { steamInstallers[$0]?[appID] } ?? steamInstallers.values.lazy.compactMap { $0[appID] }.first
+        let homes = steamHomes(for: item)
+        let others = steamInstallers.keys.filter { !homes.contains($0) }.sorted()
+        let known = homes.reduce(into: Set<UInt64>()) { $0.formUnion(steamAccountIDsByBottle[$1] ?? []) }
+        return SteamAccounts.installer(among: (homes + others).compactMap { steamInstallers[$0]?[appID] }, known: known)
     }
 
     /// The player's own answer to whose a game is; nil goes back to Highball's guess.

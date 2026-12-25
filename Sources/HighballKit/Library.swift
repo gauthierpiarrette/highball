@@ -38,7 +38,9 @@ public struct LibraryItem: Identifiable, Sendable, Hashable {
     public let pinID: UUID?
     public let artworkTall: URL?
     public let artworkWide: URL?
-    /// Dedup leftovers: other bottles holding the same Steam game (detail view only).
+    /// Dedup leftovers: the other bottles holding a copy of the same game. The game page reads
+    /// them, and so does whose a Steam game is (AppState.steamOwners), which looks among every
+    /// copy's Steam accounts.
     public let otherBottles: [String]
     /// Steam updates belong to a particular copy. Another environment can already be ready.
     private let steamUpdates: Set<String>
