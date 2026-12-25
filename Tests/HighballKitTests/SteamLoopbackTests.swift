@@ -29,14 +29,27 @@ final class SteamLoopbackTests: XCTestCase {
         XCTAssertNotNil(SteamRestart.reason(live: [key: helper + ".other"], wanted: [:], wantedRenderer: "dxmt"))
     }
 
-    func testOnlyAnUnpatchedServerGetsTheSkipNote() {
+    func testOnlyAServerWithTheHelperSuppressesTheSkipNote() {
         let key = "DYLD_INSERT_LIBRARIES"
         let helper = "/Application Support/engine/frameworks/libhbsteamloopback.dylib"
         XCTAssertNil(SteamLoopback.skipNote(live: [key: "/audio:\(helper):/other"]))
         XCTAssertNil(SteamLoopback.skipNote(live: [key: "libhbsteamloopback.dylib"]))
         XCTAssertNotNil(SteamLoopback.skipNote(live: [key: helper + ".other"]))
         XCTAssertNotNil(SteamLoopback.skipNote(live: ["WINEMSYNC": "1"]))
-        XCTAssertNil(SteamLoopback.skipNote(live: nil))
+        XCTAssertNotNil(SteamLoopback.skipNote(live: nil))
+    }
+
+    func testLateServerErrorDoesNotOverwriteTheExitLine() throws {
+        let log = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try Data().write(to: log)
+        defer { try? FileManager.default.removeItem(at: log) }
+        let server = try WineRunner.appendHandle(for: log)
+        let footer = try WineRunner.appendHandle(for: log)
+        defer { try? server.close(); try? footer.close() }
+        try server.write(contentsOf: Data("starting\n".utf8))
+        try footer.write(contentsOf: Data("# exit=0\n".utf8))
+        try server.write(contentsOf: Data("late error\n".utf8))
+        XCTAssertEqual(try String(contentsOf: log, encoding: .utf8), "starting\n# exit=0\nlate error\n")
     }
 
     func testSteamStartsTheServerOnlyWhenTheEngineShipsTheFixAndTheBottleAllowsIt() async throws {
@@ -84,8 +97,8 @@ final class SteamLoopbackTests: XCTestCase {
         XCTAssertFalse(other.contains("loopback fix"))
         let enabled = try await launch("Steam.exe", waitFor: "last server line")
         XCTAssertTrue(enabled.contains("server soft="), enabled)
-        XCTAssertEqual(enabled.components(separatedBy: "server warning").count, 2, enabled)
-        XCTAssertTrue(enabled.contains("# the line above repeated 2 more times"), enabled)
+        XCTAssertEqual(enabled.split(separator: "\n").filter { $0 == "server warning" }.count, 1, enabled)
+        XCTAssertTrue(enabled.contains("# \"server warning\" repeated 2 more times"), enabled)
         XCTAssertTrue(enabled.contains("last server line\n"), enabled)
         XCTAssertTrue(enabled.contains("# exit=0"), enabled)
         XCTAssertTrue(enabled.contains("started wineserver with the Steam loopback fix"), enabled)

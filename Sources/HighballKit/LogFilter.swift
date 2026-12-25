@@ -1,7 +1,7 @@
 import Foundation
 
 /// Keeps a launch log readable and bounded. A line repeated back to back is written once, then
-/// summarised ("the line above repeated N more times"), with a running count every
+/// summarised (quoting the line in a shared log), with a running count every
 /// `progressEvery` repeats so a log cut short still says what filled it. Past `capBytes` the
 /// log stops growing and says so once.
 ///
@@ -69,14 +69,20 @@ public struct LogFilter {
         return kept
     }
 
+    // In a shared log the line above the count can belong to the other pipe.
+    private var repeatSummary: String {
+        let source = sharedLog ? last?.debugDescription : nil
+        return "# \(source ?? "the line above") repeated \(repeats) more times"
+    }
+
     /// The lines to write for one line of output (none while it only repeats the previous one).
     public mutating func feed(_ line: String) -> [String] {
         if line == last {
             repeats += 1
-            return repeats % progressEvery == 0 ? admit(["# the line above repeated \(repeats) more times so far"]) : []
+            return repeats % progressEvery == 0 ? admit([repeatSummary + " so far"]) : []
         }
         var out: [String] = []
-        if repeats > 0 { out.append("# the line above repeated \(repeats) more times") }
+        if repeats > 0 { out.append(repeatSummary) }
         out.append(line)
         last = line
         repeats = 0
@@ -86,7 +92,7 @@ public struct LogFilter {
     /// Anything still owed at the end of the output.
     public mutating func finish() -> [String] {
         defer { repeats = 0 }
-        return repeats > 0 ? admit(["# the line above repeated \(repeats) more times"]) : []
+        return repeats > 0 ? admit([repeatSummary]) : []
     }
 
     private mutating func admit(_ lines: [String]) -> [String] {

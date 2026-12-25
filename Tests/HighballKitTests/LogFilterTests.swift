@@ -41,6 +41,26 @@ final class LogFilterTests: XCTestCase {
         XCTAssertEqual(lines.flatMap { f.feed($0) } + f.finish(), lines)
     }
 
+    func testSharedLogQuotesTheRepeatedLineEvenWhenTheClientWritesInBetween() throws {
+        let log = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try Data().write(to: log)
+        defer { try? FileManager.default.removeItem(at: log) }
+        let server = try WineRunner.appendHandle(for: log)
+        let client = try WineRunner.appendHandle(for: log)
+        defer { try? server.close(); try? client.close() }
+        let pipe = Pipe()
+        let warning = "msync: warn: node memory pool exhausted"
+        try pipe.fileHandleForWriting.write(contentsOf: Data(String(repeating: warning + "\n", count: 4).utf8))
+        try pipe.fileHandleForWriting.close()
+        var filter = LogFilter(progressEvery: 2)
+        filter.drain(pipe.fileHandleForReading, to: server, shared: true, onOutput: { line in
+            if line.hasSuffix("so far") { try? client.write(contentsOf: Data("Steam is running\n".utf8)) }
+        })
+        let lines = try String(contentsOf: log, encoding: .utf8).components(separatedBy: "\n")
+        XCTAssertEqual(lines, [warning, "# \"\(warning)\" repeated 2 more times so far",
+                               "Steam is running", "# \"\(warning)\" repeated 3 more times", ""])
+    }
+
     func testServerAndClientCountTheSameLogTowardsTheCap() throws {
         let log = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try Data().write(to: log)

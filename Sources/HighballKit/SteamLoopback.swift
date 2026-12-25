@@ -10,8 +10,8 @@ enum SteamLoopback {
     }
 
     static func skipNote(live: [String: String]?) -> String? {
-        guard let live else { return nil }
-        let libraries = (live["DYLD_INSERT_LIBRARIES"] ?? "").split(separator: ":")
+        // If the server exited during the lookup, Wine starts its own without the helper.
+        let libraries = (live?["DYLD_INSERT_LIBRARIES"] ?? "").split(separator: ":")
         guard !libraries.contains(where: isHelper) else { return nil }
         return "wineserver is already running, skipped starting it with the Steam loopback fix"
     }
