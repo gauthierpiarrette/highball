@@ -125,6 +125,21 @@ final class SteamAccountsTests: XCTestCase {
     }
 
     /// The page names the first install record a Steam holding a copy knows, in the copies' order,
+    /// An account two Steams know keeps the name it signed in with last, whatever order the
+    /// environments come in, and the list stays sorted by name.
+    func testEveryAccountKeepsTheNewestProfileName() {
+        let old = Date(timeIntervalSince1970: 1_000), new = Date(timeIntervalSince1970: 2_000)
+        let birchOld = SteamAccount(id: 76561198000000002, displayName: "Birch", lastSignIn: old)
+        let birchNew = SteamAccount(id: 76561198000000002, displayName: "Aspen", lastSignIn: new)
+        let cedar = SteamAccount(id: 76561198000000003, displayName: "Cedar", lastSignIn: old)
+        for byBottle in [["Games": [birchOld, cedar], "Demos": [birchNew]], ["Demos": [birchOld, cedar], "Games": [birchNew]]] {
+            XCTAssertEqual(SteamAccounts.everyAccount(byBottle: byBottle).map(\.displayName), ["Aspen", "Cedar"])
+        }
+        let twin = SteamAccount(id: 76561198000000001, displayName: "Cedar", lastSignIn: old)
+        XCTAssertEqual(SteamAccounts.everyAccount(byBottle: ["Games": [cedar, twin]]).map(\.id),
+                       [76561198000000001, 76561198000000003], "the same name sorts by id")
+    }
+
     /// so a record whose account is gone does not hide another copy's installer.
     func testTheInstallerIsTheFirstRecordASteamKnows() {
         let alder: UInt64 = 76561198000000001, birch: UInt64 = 76561198000000002, gone: UInt64 = 76561198000000009

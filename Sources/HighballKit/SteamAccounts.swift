@@ -178,6 +178,19 @@ extension SteamAccounts {
         }
     }
 
+    /// Every account across the environments' Steams, once each, sorted by display name: what the
+    /// library's account menu lists and steamAccountName answers from. An account seen by two
+    /// Steams keeps the profile name of the one it signed in to last (accounts(in:byBottle:)), so
+    /// a renamed profile shows its new name everywhere. Picking the first copy in dictionary order
+    /// gave the old name or the new one depending on the launch, while the game page's menu showed
+    /// the new one.
+    public static func everyAccount(byBottle: [String: [SteamAccount]]) -> [SteamAccount] {
+        accounts(in: byBottle.keys.sorted(), byBottle: byBottle).sorted {
+            let order = $0.displayName.localizedCaseInsensitiveCompare($1.displayName)
+            return order != .orderedSame ? order == .orderedAscending : $0.id < $1.id
+        }
+    }
+
     /// Which of a game's install records names its installer, in the order given (the tile's own
     /// copy first): the first whose account one of the Steams holding a copy knows, else the first.
     /// A record can outlive its account, and the page cannot name an account no Steam lists, so a

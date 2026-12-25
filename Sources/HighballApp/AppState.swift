@@ -969,9 +969,7 @@ final class AppState {
                 self.steamOwnedLibraryLoaded = true
                 if accountsByBottle != self.steamAccountsByBottle {
                     self.steamAccountsByBottle = accountsByBottle
-                    var seen = Set<UInt64>()
-                    self.steamAccounts = accountsByBottle.values.joined().filter { seen.insert($0.id).inserted }
-                        .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+                    self.steamAccounts = SteamAccounts.everyAccount(byBottle: accountsByBottle)
                 }
                 if early != self.steamEarlyArrivals { self.steamEarlyArrivals = early }
                 self.noteNewSteamGames(owned.mapValues { Set($0.map(\.appid)) }, signedIn: signedIn)
