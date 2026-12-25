@@ -225,10 +225,16 @@ public struct WineRunner: Sendable {
         }
         var processEnvironment = inherited.merging(env) { $1 }
         processEnvironment[SteamRestart.customEnvironmentKeysMarker] = nil
-        if let program = args.first, program.lowercased() == "steam.exe" || Self.isSteamExecutable(program) {
+        if let program = args.first, Self.isSteamExecutable(program) {
             processEnvironment[SteamRestart.customEnvironmentKeysMarker] = SteamRestart.encodeCustomEnvironmentKeys(
                 bottle.settings.customEnvironmentKeys + Array(extraEnvironment.keys), in: env
             )
+            if let server = SteamLoopback.serverEnvironment(processEnvironment, program: program, engineID: engine.id),
+               ProcessTable.liveServer(forPrefix: bottle.url) == nil {
+                let started = SteamLoopback.startServer(engine.wineserverBinary, environment: server)
+                let note = started ? "started wineserver with the Steam loopback fix" : "could not start wineserver with the Steam loopback fix, continuing with Wine's own launch"
+                logHandle.write(Data("# note: \(note)\n".utf8))
+            }
         }
         process.environment = processEnvironment
         // drive_c only exists after the first wineboot — fall back to the bottle root on fresh prefixes.
@@ -381,11 +387,12 @@ public struct WineRunner: Sendable {
             onOutput?("note: \(text)")
             note = [note, text].compactMap { $0 }.joined(separator: "; ")
         }
-        if let rebooted = try await rebootIdleEnvironmentIfMismatched(renderer: renderer, extraEnvironment: extraEnvironment) {
+        let target = program ?? executable.path
+        if let rebooted = try await rebootIdleEnvironmentIfMismatched(program: target, renderer: renderer, extraEnvironment: extraEnvironment) {
             onOutput?("note: \(rebooted)")
             note = [note, rebooted].compactMap { $0 }.joined(separator: "; ")
         }
-        return try await run([program ?? executable.path] + arguments, renderer: renderer, extraEnvironment: extraEnvironment, label: executable.lastPathComponent, workingDirectory: workingDirectory, headerNote: note, onOutput: onOutput)
+        return try await run([target] + arguments, renderer: renderer, extraEnvironment: extraEnvironment, label: executable.lastPathComponent, workingDirectory: workingDirectory, headerNote: note, onOutput: onOutput)
     }
 
     /// Restarts the environment's Wine server before a program launch when the server, and so
@@ -404,9 +411,10 @@ public struct WineRunner: Sendable {
     /// second Play fixed it, which is what this does on its own. Never while something a
     /// person started is running: a wrong stack for the services beats ending their program,
     /// and that case is noted instead.
-    func rebootIdleEnvironmentIfMismatched(renderer: Renderer?, extraEnvironment: [String: String]) async throws -> String? {
+    func rebootIdleEnvironmentIfMismatched(program: String, renderer: Renderer?, extraEnvironment: [String: String]) async throws -> String? {
         guard let live = ProcessTable.liveServerEnvironment(forPrefix: bottle.url) else { return nil }
-        let wanted = try bottle.environment(engine: engine, renderer: renderer, extra: extraEnvironment)
+        let client = try bottle.environment(engine: engine, renderer: renderer, extra: extraEnvironment)
+        let wanted = SteamLoopback.serverEnvironment(client, program: program, engineID: engine.id) ?? client
         guard let why = SteamRestart.reason(live: live, wanted: wanted,
                                             wantedRenderer: (renderer ?? bottle.settings.renderer).rawValue,
                                             custom: bottle.settings.customEnvironmentKeys + Array(extraEnvironment.keys)) else { return nil }
@@ -553,7 +561,8 @@ public struct WineRunner: Sendable {
 
     /// Pure: does a command line's program name end in steam.exe (Windows or Unix separators).
     public static func isSteamExecutable(_ argv0: String) -> Bool {
-        argv0.replacingOccurrences(of: "\\", with: "/").lowercased().hasSuffix("/steam.exe")
+        let path = argv0.replacingOccurrences(of: "\\", with: "/").lowercased()
+        return path == "steam.exe" || path.hasSuffix("/steam.exe")
     }
 
     /// What a `run <bottle> Steam [args]` should do. A running client stays: a second
