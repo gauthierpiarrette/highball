@@ -44,10 +44,13 @@ struct BottleView: View {
     @State private var editingPin: Pin?
 
     private var engine: InstalledEngine? { state.engine(for: bottle) }
-    /// Pins that aren't one of the known launchers (dropped .exe files, custom programs).
-    /// The filter itself lives in the Kit so the unified library shares one definition.
+    /// Pins that aren't a launcher its tile stands for (dropped .exe files, custom programs, a
+    /// launcher pinned by hand). The filter itself lives in the Kit so the unified library shares it.
     private var customPins: [Pin] {
-        bottle.settings.pins.filter { !LibraryIndex.isLauncherPin($0) }
+        bottle.settings.pins.filter { pin in
+            !LibraryIndex.hidesLauncherPin(pin, in: bottle,
+                                   exists: FileManager.default.fileExists(atPath: pin.executableURL(driveC: bottle.driveC).path))
+        }
     }
 
     var body: some View {

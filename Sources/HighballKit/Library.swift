@@ -111,13 +111,30 @@ public enum LibraryIndex {
         return items.filter { LibraryStore.isHidden($0.id, in: hidden) == showingHidden }
     }
 
-    /// Launcher pins are infrastructure, not games — they never appear in the library, and
-    /// launching one is not "playing" for the Continue shelf. Single source of truth for the
-    /// filter BottleView's Programs section shares.
+    /// Launcher pins are infrastructure, not games: the launcher's own tile opens them, and
+    /// launching one is not "playing" for the Continue shelf. The library and BottleView's
+    /// Programs leave them out through `hidesLauncherPin`, which also asks whether that tile is there.
     public static func isLauncherPin(_ pin: Pin) -> Bool {
-        let launcherNames = ["steam", "epic games", "battle.net", "gog galaxy", "ea app",
-                             "ubisoft connect", "rockstar launcher", "rockstar"]
-        return launcherNames.contains(pin.name.lowercased())
+        launcherRecipe(named: pin.name) != nil
+    }
+
+    /// The launcher recipe whose pin carries this name (the recipes name their pins after the store).
+    static func launcherRecipe(named name: String) -> String? {
+        let recipes = ["steam": "steam", "epic games": "epic-games", "battle.net": "battle-net",
+                       "gog galaxy": "gog-galaxy", "ea app": "ea-app", "ubisoft connect": "ubisoft-connect",
+                       "rockstar launcher": "rockstar", "rockstar": "rockstar"]
+        return recipes[name.lowercased()]
+    }
+
+    /// Whether a pin stays out of the library and the environment's Programs: a launcher's pin
+    /// while the launcher's tile stands for it (its recipe is recorded in that environment), or
+    /// once its program is gone (what a stopped install leaves). A launcher the player installed
+    /// and pinned by hand, with no recipe recorded, shows like any program: its tile says Install
+    /// there, so hiding the pin too left the launcher nowhere (highball-db#1772, a Ubisoft Connect
+    /// pinned by hand). `exists` is whether the pin's program is on disk.
+    public static func hidesLauncherPin(_ pin: Pin, in bottle: Bottle, exists: Bool) -> Bool {
+        guard let recipe = launcherRecipe(named: pin.name) else { return false }
+        return bottle.settings.recipes.contains(recipe) || !exists
     }
 
     /// A program added by hand that is a GOG game the library now shows, in the same environment
@@ -431,12 +448,14 @@ public enum LibraryIndex {
         // the Installed filter kept listing them). `pinExists` is the app's check of the disk;
         // without one every pin counts, so the index stays testable without a filesystem.
         for bottle in bottles {
-            for pin in bottle.settings.pins where !isLauncherPin(pin) {
+            for pin in bottle.settings.pins {
                 let id = "pin:\(bottle.name):\(pin.id.uuidString)"
                 if coveredPins.contains(id) { continue }   // its GOG tile stands for it
+                let exists = pinExists(bottle, pin)
+                if hidesLauncherPin(pin, in: bottle, exists: exists) { continue }
                 items.append(LibraryItem(
                     source: .pin, id: id, title: pin.name, bottleName: bottle.name,
-                    installed: pinExists(bottle, pin), pinID: pin.id,
+                    installed: exists, pinID: pin.id,
                     lastPlayed: plays[id]?.lastPlayedAt))
             }
         }
