@@ -696,10 +696,9 @@ final class AppState {
         // A recipe whose engine needs a newer macOS than this Mac runs, on every revision the app ships (the arm64 line
         // needs macOS 26.5, the D3DMetal 4 revisions macOS 27): say so before any question or download. Until 0.10.21
         // Play offered such an engine on any macOS and nothing stopped its install. An environment already on that
-        // engine plays as it is.
-        if let recipe = gameRecipe(for: item), let id = recipe.engine,
-           let floor = recipe.engineMacOSFloor(bundled: Self.bundledManifests),
-           !(engine(for: bottle).map { EngineManifest.isAtOrAfter(current: $0.manifest.id, wanted: id) } ?? false) {
+        // engine plays as it is (Recipe.macOSAsk).
+        if let recipe = gameRecipe(for: item),
+           let floor = recipe.macOSAsk(current: engine(for: bottle)?.manifest, bundled: Self.bundledManifests) {
             pendingMacOS = (recipe, floor, item, bottle, renderer)
             return
         }
