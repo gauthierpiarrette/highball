@@ -121,11 +121,23 @@ extension GOGStore {
                     listsMac: systems.contains("osx"))
     }
 
+    private func cachedRelease(_ id: String) -> CachedRelease? {
+        (try? JSONDecoder.highball.decode([String: CachedRelease].self, from: Data(contentsOf: libraryCacheFile)))?[id]
+    }
+
+    /// Match an installed game as its library tile does, without a network request on launch.
+    public func databaseEntry(for game: InstalledGame, in db: GameDB) -> GameDBEntry? {
+        let meta = Self.lastSeenOwnedGames(home: paths.home).first { $0.id == game.id }
+        let steamID = meta?.steamAppID ?? cachedRelease(game.id)?.game?.steamAppID
+        let item = LibraryItem(source: .gog, id: "gog:\(game.id)", title: meta?.title ?? game.title, bottleName: nil,
+                               installed: true, gogID: game.id, gogSteamAppID: steamID)
+        return db.entry(for: item)
+    }
+
     /// Looks up games the account may not list (an installed game from an offline installer while
     /// signed out): gamesdb answers without a token.
     public func game(_ id: String) -> Game? {
-        if let cached = (try? JSONDecoder.highball.decode([String: CachedRelease].self, from: Data(contentsOf: libraryCacheFile)))?[id],
-           cached.fetched > Date().addingTimeInterval(-7 * 86_400) {
+        if let cached = cachedRelease(id), cached.fetched > Date().addingTimeInterval(-7 * 86_400) {
             return cached.game
         }
         return (try? Self.fetch(Self.releaseRequest(id, certificate: nil, token: nil))).flatMap { Self.parseRelease(id: id, data: $0) }

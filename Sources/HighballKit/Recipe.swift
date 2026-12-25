@@ -557,8 +557,13 @@ public struct RecipeRunner: Sendable {
             if let t = b.tracking { msg += " Tracked at \(t)" }
             throw HighballError.invalid(msg)
         }
-        if recipe.gameRenderer != nil, recipe.kind != .game {
-            throw HighballError.invalid("Only a game recipe can set gameRenderer (\(recipe.id)).")
+        if recipe.gameRenderer != nil {
+            guard recipe.kind == .game else {
+                throw HighballError.invalid("Only a game recipe can set gameRenderer (\(recipe.id)).")
+            }
+            for case .renderer in recipe.steps {
+                throw HighballError.invalid("A recipe with gameRenderer cannot also change the environment with a renderer step (\(recipe.id)).")
+            }
         }
         var notes: [String] = []
         // Dependencies first. A recipe that declares requires: ["steam", "dotnet48"] means the game

@@ -12,16 +12,16 @@ level of a `"kind": "game"` recipe. Match the recipe's `id` to the game's databa
 Choose a mode the target engine supports (`dxmt`, `d3dmetal`, `dxvk`, `vkd3d`, or `wined3d`).
 
 The recipe overrides the environment's default for this game only. A one-time launch
-choice or the player's **Mode for this game** setting takes precedence. Once the fix
+choice, **Mode for this game** or the program's own mode takes precedence. Once the fix
 has been applied, Play picks up changes to `gameRenderer` on the next launch.
 Removing the field clears the recipe's choice.
 
 Highball ignores `gameRenderer` when the game's database row has `"nativeVulkan": true`.
 These games use Vulkan directly, so they don't need a Direct3D translation layer.
 
-The existing top-level `renderer` suggests a bottle default. A `renderer` step changes
-the whole bottle, so omit that step for a game-only fix. Older clients ignore
-`gameRenderer`.
+The existing top-level `renderer` suggests a bottle default. Highball rejects a recipe
+that combines `gameRenderer` with a `renderer` step because that step changes the entire
+environment. Older clients ignore `gameRenderer`.
 
 **Code**: `swift build && swift test` is the whole loop; `Scripts/make-app.sh debug` builds the app
 bundle. `Scripts/dev.sh` rebuilds that bundle and reopens it when a Swift file changes, and reopens

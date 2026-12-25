@@ -864,9 +864,9 @@ final class AppState {
         // the engine simply lacks degrades to one it has, and the log says so.
         let entry = gameDB.entry(for: item)
         let gameOverride = rendererOverride(for: item)
-        var renderer = bottle.settings.launchRenderer(for: entry, requested: renderer, gameOverride: gameOverride)
+        let pinMode = item.pinID.flatMap { id in bottle.settings.pins.first { $0.id == id }?.renderer }
+        var renderer = bottle.settings.launchRenderer(for: entry, requested: renderer, gameOverride: gameOverride, pin: pinMode)
         if let engine = engine(for: bottle) {
-            let pinMode = item.pinID.flatMap { id in bottle.settings.pins.first { $0.id == id }?.renderer }
             var wanted = Renderer.choose(requested: renderer, gameOverride: gameOverride, row: entry?.effectiveRenderer(),
                                          environmentExplicit: bottle.settings.rendererExplicit, pin: pinMode,
                                          environment: bottle.settings.renderer, nativeVulkan: entry?.nativeVulkan == true)
@@ -5325,6 +5325,8 @@ final class AppState {
             let log = logLine(box)
             let row = gameDB.entry(for: item)
             let gameEnvironment = bottle.settings.environment(forGame: row?.id)
+            // A GOG program started in Programs skips Play's availability and licence checks.
+            let renderer = pin == nil ? renderer : renderer?.ifAvailable(in: engine, for: item.title) { appendLog($0) }
             watchedLaunch(box) {
                 try await runner.start(launch.executable, arguments: launch.arguments + extraArguments, renderer: renderer,
                                        extraEnvironment: gameEnvironment, workingDirectory: launch.workingDirectory, onOutput: log)

@@ -428,11 +428,13 @@ struct Run: AsyncParsableCommand {
         let scoped = b.settings.environment(forGame: entry?.id)
         let renderer: Renderer? = {
             if let renderer = self.renderer { return renderer }
-            if let appid = steamAppID { return recipeMode(in: b.settings, itemID: "steam:\(appid)", entry: entry) }
+            if let appid = steamAppID {
+                return pin?.renderer ?? recipeMode(in: b.settings, engine: eng, itemID: "steam:\(appid)", entry: entry)
+            }
             guard let pin, !LibraryIndex.isLauncherPin(pin) else { return nil }
             let item = LibraryItem(source: .pin, id: "pin:\(b.name):\(pin.id.uuidString)", title: pin.name,
                                    bottleName: b.name, installed: true, pinID: pin.id)
-            return pin.renderer ?? recipeMode(in: b.settings, itemID: item.id, entry: cliGameDB().entry(for: item))
+            return pin.renderer ?? recipeMode(in: b.settings, engine: eng, itemID: item.id, entry: cliGameDB().entry(for: item))
         }()
         if !scoped.isEmpty { print("with the game's own variables: " + scoped.keys.sorted().joined(separator: ", ")) }
         if steamAppID != nil {
@@ -684,9 +686,11 @@ private func cliGameDB() -> GameDB {
 
 /// Direct CLI launches keep their usual settings unless the bottle has a fix for this game.
 /// A choice in the game's settings takes precedence over that fix, just as in Play.
-private func recipeMode(in settings: BottleSettings, itemID: String, entry: @autoclosure () -> GameDBEntry?) -> Renderer? {
+private func recipeMode(in settings: BottleSettings, engine: InstalledEngine, itemID: String,
+                        entry: @autoclosure () -> GameDBEntry?) -> Renderer? {
     guard !settings.gameRenderers.isEmpty, let row = entry(), settings.gameRenderers[row.id] != nil else { return nil }
-    return settings.launchRenderer(for: row, gameOverride: LibraryStore().rendererOverrides()[itemID])
+    let mode = settings.launchRenderer(for: row, gameOverride: LibraryStore().rendererOverrides()[itemID])
+    return mode?.ifAvailable(in: engine, for: row.title) { print("note: \($0)") }
 }
 
 func loadRecipe(_ idOrPath: String) throws -> HighballKit.Recipe {
@@ -777,7 +781,8 @@ struct Epic: AsyncParsableCommand {
             let eng = try EngineStore().engine(b.settings.engineID)
             let info = try store.launchInfo(app, offline: offline)
             let runner = WineRunner(engine: eng, bottle: b)
-            let renderer = self.renderer ?? recipeMode(in: b.settings, itemID: "epic:\(app)", entry: cliGameDB().byEpicAppName[app])
+            let renderer = self.renderer ?? recipeMode(in: b.settings, engine: eng, itemID: "epic:\(app)",
+                                                       entry: cliGameDB().byEpicAppName[app])
             let result = try await runner.start(info.executable, arguments: info.arguments,
                                                 renderer: renderer, extraEnvironment: info.environment,
                                                 workingDirectory: info.workingDirectory)
@@ -903,8 +908,8 @@ struct GOG: AsyncParsableCommand {
             }
             let result: LaunchResult
             do {
-                let renderer = self.renderer ?? recipeMode(in: b.settings, itemID: "gog:\(id)",
-                                                           entry: cliGameDB().byTitle[GameDB.normalizedTitle(game.title)])
+                let renderer = self.renderer ?? recipeMode(in: b.settings, engine: eng, itemID: "gog:\(id)",
+                                                           entry: store.databaseEntry(for: game, in: cliGameDB()))
                 result = try await runner.start(launch.executable, arguments: launch.arguments, renderer: renderer,
                                                 workingDirectory: launch.workingDirectory)
             } catch {

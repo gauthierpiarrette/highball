@@ -223,6 +223,14 @@ public enum Renderer: String, Codable, CaseIterable, Sendable {
         }
     }
 
+    /// A saved preference on a path without Play's licence prompt can fall back to the
+    /// environment. Explicit launch requests still go through effectiveRenderer unchanged.
+    public func ifAvailable(in engine: InstalledEngine, for program: String, note: (String) -> Void) -> Renderer? {
+        guard let why = unavailableReason(in: engine) else { return self }
+        note("\(program) asks for \(Self.displayName(self)), but \(why) Using the environment's mode.")
+        return nil
+    }
+
     /// The order a bottle-level setting degrades in when its renderer cannot run: Highball's
     /// default first, then Vulkan, then Wine's own D3D, which every engine has.
     public static let fallbackOrder: [Renderer] = [.dxmt, .dxvk, .wined3d]
@@ -512,11 +520,14 @@ public struct BottleSettings: Codable, Sendable {
         gameID.flatMap { gameEnvironment[$0] } ?? [:]
     }
 
-    /// What to pass to both the launch and the Steam restart check. The player's choice for
-    /// this game takes priority over its recipe, even in a bottle with an explicit default.
-    public func launchRenderer(for entry: GameDBEntry?, requested: Renderer? = nil, gameOverride: Renderer? = nil) -> Renderer? {
-        Renderer.launchRequest(requested: requested, gameOverride: gameOverride ?? entry.flatMap { gameRenderers[$0.id] },
-                               nativeVulkan: entry?.nativeVulkan == true)
+    /// The launch and Steam restart check use the same request. The player's game and
+    /// program choices both take priority over a mode supplied by a recipe.
+    public func launchRenderer(for entry: GameDBEntry?, requested: Renderer? = nil,
+                               gameOverride: Renderer? = nil, pin: Renderer? = nil) -> Renderer? {
+        // Without a recipe mode, leave the pin to the usual row and Direct3D 12 checks.
+        let recipeMode = entry.flatMap { gameRenderers[$0.id] }
+        return Renderer.launchRequest(requested: requested, gameOverride: gameOverride ?? recipeMode.map { pin ?? $0 },
+                                      nativeVulkan: entry?.nativeVulkan == true)
     }
 
     /// Every variable name a launch in this bottle can carry beyond the engine's own: the

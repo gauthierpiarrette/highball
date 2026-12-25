@@ -928,6 +928,31 @@ final class GOGStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: binary), Data("comet 0.4.1".utf8))
     }
 
+    func testInstalledGameMatchesByCachedSteamIDBeforeTitleOffline() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let store = GOGStore(paths: HighballPaths(home: root))
+        try FileManager.default.createDirectory(at: store.dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for (id, title) in [(1, "Other title"), (2, "Same title")] {
+            try Data("""
+            {"id":"game-\(id)","title":"\(title)","steam_appid":\(id),"status":"community"}
+            """.utf8).write(to: root.appending(path: "\(id).json"))
+        }
+        let db = GameDB(directories: [root])
+        let game = GOGStore.InstalledGame(id: "42", title: "Same title", folder: root, buildID: nil,
+                                          clientID: nil, dlcIDs: [], tasks: [])
+        XCTAssertEqual(store.databaseEntry(for: game, in: db)?.id, "game-2")
+        let meta = GOGStore.Game(id: game.id, title: game.title, steamAppID: 1)
+        let snapshot = root.appending(path: "library-cache.json")
+        try JSONEncoder().encode(["gogGames": [meta]]).write(to: snapshot)
+        XCTAssertEqual(store.databaseEntry(for: game, in: db)?.id, "game-1")
+        let older = GOGStore.Game(id: game.id, title: game.title)
+        try JSONEncoder().encode(["gogGames": [older]]).write(to: snapshot)
+        let release = GOGStore.CachedRelease(game: meta, fetched: Date())
+        try JSONEncoder.highball.encode([game.id: release]).write(to: store.libraryCacheFile)
+        XCTAssertEqual(store.databaseEntry(for: game, in: db)?.id, "game-1", "the release cache can fill in a missing id")
+    }
+
     /// highball#432: `highball library` listed only installed GOG games. The CLI now reads the
     /// owned list the app saved in library-cache.json, beside Epic's lists it ignores here.
     func testTheCLIReadsTheOwnedListTheAppSaved() throws {
