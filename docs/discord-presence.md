@@ -1,7 +1,7 @@
 # Discord game activity on macOS
 
 Discord sharing is off by default. Enable **Share game activity with Discord** in
-Settings → Engine to share tracked Windows game sessions while Discord for Mac is
+Settings → General to share tracked Windows game sessions while Discord for Mac is
 open. With sharing off, Highball performs no Discord process discovery, starts no
 bridge helper, and makes no catalog request. Turning it off clears activity and
 stops the helpers without stopping the games. Discord's Activity Privacy settings
@@ -73,7 +73,7 @@ The optional Wine smoke boots a throwaway prefix with an installed engine, exerc
 fragmented SDK frames on slots 0 and 9, checks native PID translation and bidirectional
 replies, shuts down the bridge, verifies the helper exits, and repeats after restarting it.
 
-To check activity locally, enable sharing in Highball's Settings → Engine and in
+To check activity locally, enable sharing in Highball's Settings → General and in
 Discord, then start Geometry Dash through Highball. Check that Discord shows
 **Playing Geometry Dash** and clears it after quitting the game. Repeat with a game
 that has its own Rich Presence and restart Discord while playing. Turn Highball's
