@@ -59,7 +59,8 @@ public enum SteamAccounts {
     }
 
     /// What a Steam game's page says about accounts, or nil when there is nothing worth saying:
-    /// one account on this Steam, or no record of who installed the game.
+    /// one account across the Steams that hold the game (or on Play's Steam when note is not given
+    /// `known`), or no record of who installed it that one of those Steams knows.
     public struct GameNote: Sendable, Equatable {
         public let installedBy: SteamAccount
         /// The account Steam is signed in to, or signed in to last when it is not, when that one
@@ -175,6 +176,14 @@ extension SteamAccounts {
             let a = $0.lastSignIn ?? .distantPast, b = $1.lastSignIn ?? .distantPast
             return a != b ? a > b : $0.id < $1.id
         }
+    }
+
+    /// Which of a game's install records names its installer, in the order given (the tile's own
+    /// copy first): the first whose account one of the Steams holding a copy knows, else the first.
+    /// A record can outlive its account, and the page cannot name an account no Steam lists, so a
+    /// later copy's known installer is worth more than an unknown first one.
+    public static func installer(among records: [UInt64], known: Set<UInt64>) -> UInt64? {
+        records.first(where: known.contains) ?? records.first
     }
 }
 

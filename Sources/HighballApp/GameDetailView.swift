@@ -105,7 +105,7 @@ struct GameDetailView: View {
     }
 
     /// What the ActiveUser task depends on: the Steam game's environment, whether its Steam runs,
-    /// and whether more than one account uses it.
+    /// and whether more than one account uses the Steams that hold the game (steamAccounts(for:)).
     private struct AccountWatch: Equatable {
         let bottle: String?
         let running: Bool

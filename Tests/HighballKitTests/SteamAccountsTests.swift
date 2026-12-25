@@ -118,7 +118,20 @@ final class SteamAccountsTests: XCTestCase {
                                         steamRunning: true, owners: [alder, birch])?.otherAccount,
                      "the player says Alder has it too")
         XCTAssertNil(SteamAccounts.note(installedBy: birch, accounts: alderOnly, known: alderOnly, activeUser: alder,
-                                        steamRunning: true), "an installer no Steam holding a copy knows is not named")
+                                        steamRunning: true), "one account across every copy's Steam")
+        XCTAssertNil(SteamAccounts.note(installedBy: 76561198000000009, accounts: alderOnly, known: accounts,
+                                        activeUser: alder, steamRunning: true),
+                     "an installer no Steam holding a copy knows is not named")
+    }
+
+    /// The page names the first install record a Steam holding a copy knows, in the copies' order,
+    /// so a record whose account is gone does not hide another copy's installer.
+    func testTheInstallerIsTheFirstRecordASteamKnows() {
+        let alder: UInt64 = 76561198000000001, birch: UInt64 = 76561198000000002, gone: UInt64 = 76561198000000009
+        XCTAssertEqual(SteamAccounts.installer(among: [alder, birch], known: [alder, birch]), alder, "the tile's own copy first")
+        XCTAssertEqual(SteamAccounts.installer(among: [gone, birch], known: [alder, birch]), birch)
+        XCTAssertEqual(SteamAccounts.installer(among: [gone], known: [alder]), gone, "still the record when no Steam knows any")
+        XCTAssertNil(SteamAccounts.installer(among: [], known: [alder]))
     }
 
     /// The player's own answer to whose a game is decides whom the warning is about.

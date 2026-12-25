@@ -440,11 +440,15 @@ final class AppState {
         SteamAccounts.accounts(in: steamHomes(for: item), byBottle: steamAccountsByBottle)
     }
 
-    /// Who installed a Steam game: its own environment's record first (a second copy elsewhere
-    /// may have another installer), else any environment's.
+    /// Who installed a Steam game, for its page (SteamAccounts.installer(among:known:)): the
+    /// install records of the copies in steamHomes order, the tile's own first, then any other
+    /// environment's by name, so the page names the same account at every launch.
     func steamInstaller(for item: LibraryItem) -> UInt64? {
         guard let appID = item.steamAppID else { return nil }
-        return item.bottleName.flatMap { steamInstallers[$0]?[appID] } ?? steamInstallers.values.lazy.compactMap { $0[appID] }.first
+        let homes = steamHomes(for: item)
+        let others = steamInstallers.keys.filter { !homes.contains($0) }.sorted()
+        let known = homes.reduce(into: Set<UInt64>()) { $0.formUnion(steamAccountIDsByBottle[$1] ?? []) }
+        return SteamAccounts.installer(among: (homes + others).compactMap { steamInstallers[$0]?[appID] }, known: known)
     }
 
     /// The player's own answer to whose a game is; nil goes back to Highball's guess.
