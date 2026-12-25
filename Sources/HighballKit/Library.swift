@@ -68,6 +68,14 @@ public struct LibraryItem: Identifiable, Sendable, Hashable {
     public var needsSteamUpdate: Bool { bottleName.map(steamUpdates.contains) ?? false }
     public var readyOnWindows: Bool { installed && !needsSteamUpdate }
 
+    /// The game page's picture links in the order to try them, without missing ones or repeats:
+    /// the wide art the page shows first, then the store page's header, then the tall art. A link
+    /// that fails to load gives way to the next one (GameMediaGallery), as the cover's do (CoverArt).
+    public func galleryArtwork(storeHeader: URL?) -> [URL] {
+        var seen = Set<URL>()
+        return [artworkWide, storeHeader, artworkTall].compactMap { $0 }.filter { seen.insert($0).inserted }
+    }
+
     /// Installed in either build, including a Windows copy waiting for a Steam update.
     public var installedAnywhere: Bool { installed || installedOnMac }
 

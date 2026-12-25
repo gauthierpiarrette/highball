@@ -260,4 +260,25 @@ final class LibraryTests: XCTestCase {
         store.setLaunchArguments([], for: "steam:1174180")
         XCTAssertNil(store.launchArguments()["steam:1174180"])
     }
+
+    /// The game page tries its picture links in this order and moves to the next when one fails
+    /// to load. The wide art stays first, so a page whose first picture loads shows what it did.
+    func testGalleryArtworkOrder() {
+        let wide = URL(string: "https://example.com/wide.jpg")!
+        let header = URL(string: "https://example.com/header.jpg")!
+        let tall = URL(string: "https://example.com/tall.jpg")!
+        let item = LibraryItem(source: .steam, id: "steam:1", title: "Example", bottleName: nil, installed: false,
+                               steamAppID: 1, artworkTall: tall, artworkWide: wide)
+        XCTAssertEqual(item.galleryArtwork(storeHeader: header), [wide, header, tall])
+        XCTAssertEqual(item.galleryArtwork(storeHeader: nil), [wide, tall])
+        XCTAssertEqual(item.galleryArtwork(storeHeader: wide), [wide, tall], "a store header that is the wide art is tried once")
+        let noWide = LibraryItem(source: .steam, id: "steam:2", title: "Example", bottleName: nil, installed: false,
+                                 steamAppID: 2, artworkTall: tall)
+        XCTAssertEqual(noWide.galleryArtwork(storeHeader: header), [header, tall])
+        let bare = LibraryItem(source: .pin, id: "pin:a:x", title: "Example", bottleName: "a", installed: true)
+        XCTAssertEqual(bare.galleryArtwork(storeHeader: nil), [], "nothing to try: the page says it has no image")
+        let same = LibraryItem(source: .epic, id: "epic:x", title: "Example", bottleName: nil, installed: false,
+                               artworkTall: wide, artworkWide: wide)
+        XCTAssertEqual(same.galleryArtwork(storeHeader: nil), [wide])
+    }
 }
