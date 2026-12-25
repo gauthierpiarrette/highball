@@ -11,6 +11,8 @@ struct GameMediaGallery: View {
     @Binding var selectedURL: URL?
     @Binding var choseImage: Bool
     @State private var coverDropTargeted = false
+    /// Artwork links that failed to load on this page, so it shows the next one.
+    @State private var failedArtwork: Set<URL> = []
     @FocusState private var galleryFocused: Bool
 
     private var screenshots: [SteamGameDetails.Screenshot] { details?.screenshots ?? [] }
@@ -18,7 +20,8 @@ struct GameMediaGallery: View {
         guard let url = state.coverStore.coverURL(for: item.id) else { return nil }
         return NSImage(contentsOf: url)
     }
-    private var artworkURL: URL? { item.artworkWide ?? details?.header ?? item.artworkTall }
+    /// The first artwork link that has not failed (LibraryItem.galleryArtwork), nil once all of them have.
+    private var artworkURL: URL? { item.galleryArtwork(storeHeader: details?.header).first { !failedArtwork.contains($0) } }
     private var selection: Int { selectedURL.flatMap { url in screenshots.firstIndex { $0.full == url }.map { $0 + 1 } } ?? 0 }
 
     var body: some View {
@@ -26,7 +29,8 @@ struct GameMediaGallery: View {
             Color.black.opacity(0.24)
                 .frame(height: width * 9 / 16)
                 .overlay {
-                    GalleryImage(url: selectedURL ?? artworkURL, local: selectedURL == nil ? customCover : nil)
+                    GalleryImage(url: selectedURL ?? artworkURL, local: selectedURL == nil ? customCover : nil,
+                                 failed: selectedURL == nil ? artworkFailed : nil)
                         .id("\(selectedURL?.absoluteString ?? "cover")-\(state.coverVersion)")
                         .transition(.opacity)
                         .accessibilityElement(children: .ignore)
@@ -62,7 +66,7 @@ struct GameMediaGallery: View {
                 ScrollViewReader { scroll in
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(spacing: 10) {
-                            thumbnail(index: 0, url: artworkURL, local: customCover)
+                            thumbnail(index: 0, url: artworkURL, local: customCover, failed: artworkFailed)
                             ForEach(Array(screenshots.enumerated()), id: \.element.full) { index, screenshot in
                                 thumbnail(index: index + 1, url: screenshot.thumbnail)
                             }
@@ -98,11 +102,16 @@ struct GameMediaGallery: View {
         if !choseImage, customCover == nil { selectedURL = screenshots.first?.full }
     }
 
-    private func thumbnail(index: Int, url: URL?, local: NSImage? = nil) -> some View {
+    /// The main image and the strip's first thumbnail both report the same failed link; the set takes it once.
+    private func artworkFailed(_ url: URL) {
+        failedArtwork.insert(url)
+    }
+
+    private func thumbnail(index: Int, url: URL?, local: NSImage? = nil, failed: ((URL) -> Void)? = nil) -> some View {
         Button { select(index) } label: {
             Color.black.opacity(0.24)
                 .frame(width: 128, height: 72)
-                .overlay { GalleryImage(url: url, local: local, thumbnail: true) }
+                .overlay { GalleryImage(url: url, local: local, thumbnail: true, failed: failed) }
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(index == selection ? HB.amber : HB.cardStroke, lineWidth: index == selection ? 2 : 1))
         }
@@ -125,6 +134,9 @@ private struct GalleryImage: View {
     let url: URL?
     var local: NSImage? = nil
     var thumbnail = false
+    /// Told when the link fails to load, for artwork with another link to try. The image keeps
+    /// loading until the next link arrives, so the page does not flash its no-image placeholder.
+    var failed: ((URL) -> Void)? = nil
     @State private var remoteImage: NSImage?
     @State private var loading = true
 
@@ -143,6 +155,7 @@ private struct GalleryImage: View {
                 let image = await CachedGalleryImageLoader.shared.image(at: url)
                 guard !Task.isCancelled else { return }
                 remoteImage = image
+                if image == nil, let failed { failed(url); return }
                 loading = false
             }
         } else { placeholder }

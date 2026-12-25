@@ -28,8 +28,13 @@ extension GOGStore {
         public var artworkTall: URL? {
             steamAppID.map { URL(string: "https://cdn.akamai.steamstatic.com/steam/apps/\($0)/library_600x900.jpg")! } ?? gogVerticalCover
         }
+        /// GOG's own wide art first, Steam's header only when GOG has none. The Steam links built
+        /// from an app id are the store's legacy ones, which 404 for some newer Steam games
+        /// (highball-db#1769), while GOG's art comes from the release gamesdb describes. The cover
+        /// still starts from Steam's capsule (artworkTall), so this is its fallback and the game
+        /// page's first picture.
         public var artworkWide: URL? {
-            steamAppID.map { URL(string: "https://cdn.akamai.steamstatic.com/steam/apps/\($0)/header.jpg")! } ?? gogWide
+            gogWide ?? steamAppID.map { URL(string: "https://cdn.akamai.steamstatic.com/steam/apps/\($0)/header.jpg")! }
         }
     }
 

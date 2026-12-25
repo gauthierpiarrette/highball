@@ -126,6 +126,39 @@ final class GOGStoreTests: XCTestCase {
         XCTAssertEqual(game.artworkTall?.absoluteString, "https://images.gog.com/q2.jpg?namespace=gamesdb")
     }
 
+    /// highball-db#1769: the Steam links built from the Steam id GOG gives can 404, GOG's own art
+    /// loads. The wide art is GOG's first, the cover still Steam's capsule, so the cover tile walks
+    /// the capsule, then GOG's wide art, and the game page starts from GOG's wide art.
+    func testWideArtPrefersGOGsOwn() throws {
+        let json = """
+        {"type":"game","title":{"*":"Example"},"game":{"visible_in_library":true,
+         "releases":[{"platform_id":"gog","external_id":"1"},{"platform_id":"steam","external_id":"2863680"}],
+         "vertical_cover":{"url_format":"https://images.gog.com/v{formatter}.{ext}?namespace=gamesdb"},
+         "horizontal_artwork":{"url_format":"https://images.gog.com/h{formatter}.{ext}?namespace=gamesdb"},
+         "background":{"url_format":"https://images.gog.com/bg{formatter}.{ext}?namespace=gamesdb"}}}
+        """
+        let game = try XCTUnwrap(GOGStore.parseRelease(id: "1", data: Data(json.utf8)))
+        XCTAssertEqual(game.steamAppID, 2863680)
+        XCTAssertEqual(game.artworkWide?.absoluteString, "https://images.gog.com/h.jpg?namespace=gamesdb")
+        XCTAssertEqual(game.artworkTall?.absoluteString, "https://cdn.akamai.steamstatic.com/steam/apps/2863680/library_600x900.jpg")
+
+        let item = try XCTUnwrap(LibraryIndex.build(bottles: [], steamByBottle: [:], epicOwned: [], epicInstalls: [:],
+                                                    gogGames: [game], gogInstalledByBottle: [:]).first { $0.gogID == "1" })
+        XCTAssertEqual(item.artworkWide, game.artworkWide)
+        XCTAssertEqual(item.galleryArtwork(storeHeader: nil).map(\.absoluteString),
+                       ["https://images.gog.com/h.jpg?namespace=gamesdb",
+                        "https://cdn.akamai.steamstatic.com/steam/apps/2863680/library_600x900.jpg"])
+    }
+
+    func testWideArtFallsBackToSteamsHeaderWhenGOGHasNone() {
+        let steamOnly = GOGStore.Game(id: "1", title: "Example", steamAppID: 2863680,
+                                      gogVerticalCover: URL(string: "https://images.gog.com/v.jpg?namespace=gamesdb"))
+        XCTAssertEqual(steamOnly.artworkWide?.absoluteString, "https://cdn.akamai.steamstatic.com/steam/apps/2863680/header.jpg")
+        let gogOnly = GOGStore.Game(id: "2", title: "Example", gogWide: URL(string: "https://images.gog.com/h.jpg?namespace=gamesdb"))
+        XCTAssertEqual(gogOnly.artworkWide?.absoluteString, "https://images.gog.com/h.jpg?namespace=gamesdb")
+        XCTAssertNil(GOGStore.Game(id: "3", title: "Example").artworkWide)
+    }
+
     func testDLCAndHiddenReleasesStayOutOfTheLibrary() {
         let dlc = #"{"type":"dlc","title":{"*":"Ghostrunner - Katana Pack"},"game":{"visible_in_library":true}}"#
         let hidden = #"{"type":"game","title":{"*":"Hidden"},"game":{"visible_in_library":false}}"#
