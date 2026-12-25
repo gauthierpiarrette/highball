@@ -131,8 +131,10 @@ public struct WineRunner: Sendable {
         }
     }
 
+    /// `power` is probed at the call by default; tests pass their own.
     static func launchHeader(engine: InstalledEngine, bottle: Bottle, renderer: Renderer,
-                             env: [String: String], args: [String]) -> String {
+                             env: [String: String], args: [String],
+                             power: PowerState = .current()) -> String {
         var out = "# gin \(engine.id) bottle=\(bottle.name) renderer=\(renderer)\n"
         out += "# wine \(redactedForReport(args).joined(separator: " "))\n"
         out += "# sync=\(Self.effectiveSync(env: env, settings: bottle.settings))"
@@ -146,6 +148,9 @@ public struct WineRunner: Sendable {
         }
         // The Mac's output rate: a sound report is unanswerable without it (highball#127).
         if let audio = AudioOutput.headerLine(sampleRate: AudioOutput.defaultOutputSampleRate()) { out += audio }
+        // Battery or power adapter, and Low Power Mode: a report of lag only when unplugged is
+        // unanswerable without them (highball#978).
+        out += power.headerLine
         for key in ["WINEDLLPATH_PREPEND", "WINEDLLOVERRIDES", "ROSETTA_ADVERTISE_AVX", "MTL_HUD_ENABLED", "CX_FWD_COMPAT_GL_CTX", "DXVK_CONFIG_FILE", "DXVK_LOG_PATH", "DXVK_CONFIG", "VKD3D_SHADER_MODEL", "VKD3D_FEATURE_LEVEL", "VKD3D_CONFIG", "VKD3D_SHADER_CACHE_PATH", "LSFGM_MULTIPLIER", "LSFGM_PACING_MODE", "LSFGM_FLOW_SCALE", "LSFGM_DLL_PATH"] {
             if let value = env[key] { out += "# \(key)=\(value)\n" }
         }
