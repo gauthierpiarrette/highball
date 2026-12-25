@@ -277,30 +277,9 @@ public struct WineRunner: Sendable {
             // and aborted the whole app (issues #13/#15, crash report confirmed). The throwing
             // write(contentsOf:) can't raise; a failed log write is dropped, never fatal.
             DispatchQueue.global(qos: .utility).async {
-                var buffer = Data()
-                // Repeated lines are collapsed and the log is capped (LogFilter, highball#224),
-                // for the file and for the live log alike.
-                var filter = LogFilter()
-                while true {
-                    let chunk = reader.availableData
-                    if chunk.isEmpty { break }
-                    buffer.append(chunk)
-                    var out = ""
-                    while let nl = buffer.firstIndex(of: 0x0A) {
-                        let line = String(decoding: buffer[..<nl], as: UTF8.self)
-                        buffer.removeSubrange(...nl)
-                        if line.contains("import_dll") { importFailures.append(line) }
-                        for kept in filter.feed(line) {
-                            out += kept + "\n"
-                            onOutput?(kept)
-                        }
-                    }
-                    if !out.isEmpty { try? logHandle.write(contentsOf: Data(out.utf8)) }
-                }
-                var rest = filter.finish()
-                if !buffer.isEmpty { rest += filter.feed(String(decoding: buffer, as: UTF8.self)) + filter.finish() }
-                for kept in rest { onOutput?(kept) }
-                if !rest.isEmpty { try? logHandle.write(contentsOf: Data((rest.joined(separator: "\n") + "\n").utf8)) }
+                Self.drainOutput(readChunk: { reader.availableData },
+                                 writeChunk: { try? logHandle.write(contentsOf: $0) },
+                                 importFailures: importFailures, onOutput: onOutput)
                 try? logHandle.close()
             }
           }
@@ -334,6 +313,43 @@ public struct WineRunner: Sendable {
             throw HighballError.engineDamaged(engine: engine.id, files: gone)
         }
         return LaunchResult(exitStatus: status, duration: duration, log: logURL, note: resolved.note)
+    }
+
+    /// Drains the pipe synchronously, keeping the partial line and filter state across reads.
+    /// The caller owns the handles; reaching the log cap must not stop draining Wine's output.
+    static func drainOutput(readChunk: () -> Data, writeChunk: (Data) -> Void,
+                            importFailures: Collector, onOutput: ((String) -> Void)?,
+                            filter initialFilter: LogFilter = LogFilter()) {
+        var buffer = Data()
+        // Repeated lines are collapsed and the log is capped (LogFilter, highball#224),
+        // for the file and for the live log alike.
+        var filter = initialFilter
+        while true {
+            // A launch may keep this queue block alive for hours. Drain Foundation's temporary
+            // objects after each read instead of retaining them until the pipe reaches EOF.
+            let hasMore = autoreleasepool { () -> Bool in
+                let chunk = readChunk()
+                guard !chunk.isEmpty else { return false }
+                buffer.append(chunk)
+                var out = ""
+                while let nl = buffer.firstIndex(of: 0x0A) {
+                    let line = String(decoding: buffer[..<nl], as: UTF8.self)
+                    buffer.removeSubrange(...nl)
+                    if line.contains("import_dll") { importFailures.append(line) }
+                    for kept in filter.feed(line) {
+                        out += kept + "\n"
+                        onOutput?(kept)
+                    }
+                }
+                if !out.isEmpty { writeChunk(Data(out.utf8)) }
+                return true
+            }
+            if !hasMore { break }
+        }
+        var rest = filter.finish()
+        if !buffer.isEmpty { rest += filter.feed(String(decoding: buffer, as: UTF8.self)) + filter.finish() }
+        for kept in rest { onOutput?(kept) }
+        if !rest.isEmpty { writeChunk(Data((rest.joined(separator: "\n") + "\n").utf8)) }
     }
 
     /// Runs the executable directly under `wine` (not `start /unix`) so the process stays attached and
