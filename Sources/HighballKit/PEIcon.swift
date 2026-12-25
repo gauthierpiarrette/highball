@@ -26,9 +26,17 @@ public enum PEIcon {
         bestExecutable(in: dir, maxLevel: 3) ?? bestExecutable(in: dir, maxLevel: 5)
     }
 
+    /// Pieces of a file name that mark a program as not the game: installers, crash handlers,
+    /// redistributables. Lowercase.
+    static let notTheGame = ["unins", "setup", "redist", "crash", "report", "vc_redist", "vcredist", "dxsetup", "dotnet", "directx", "easyanticheat", "installscript", "launcher_", "helper"]
+
+    static func isNotTheGame(_ exe: URL) -> Bool {
+        let name = exe.lastPathComponent.lowercased()
+        return notTheGame.contains { name.contains($0) }
+    }
+
     static func bestExecutable(in dir: URL, maxLevel: Int) -> URL? {
         let fm = FileManager.default
-        let excluded = ["unins", "setup", "redist", "crash", "report", "vc_redist", "vcredist", "dxsetup", "dotnet", "directx", "easyanticheat", "installscript", "launcher_", "helper"]
         // A game folder that is itself a symlink (a game moved to another disk and linked back)
         // enumerates as empty, so nothing was found for it: no icon, no per-program settings, no
         // Direct3D 12 check (the 0.10.9 release pass, 2026-10-06, where Forza Horizon 6's folder in
@@ -40,8 +48,7 @@ public enum PEIcon {
         for case let url as URL in e {
             if e.level > maxLevel { e.skipDescendants(); continue }
             guard url.pathExtension.lowercased() == "exe" else { continue }
-            let name = url.lastPathComponent.lowercased()
-            if excluded.contains(where: { name.contains($0) }) { continue }
+            if isNotTheGame(url) { continue }
             let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             if best == nil || size > best!.1 { best = (url, size) }
         }

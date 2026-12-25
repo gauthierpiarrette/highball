@@ -31,6 +31,61 @@ final class DisplayModeEmulationTests: XCTestCase {
     func testAMissingRegistryIsOff() {
         let bottle = Bottle(url: URL(fileURLWithPath: "/tmp/hb-no-such-bottle-\(UUID().uuidString)"), settings: BottleSettings(name: "t", engineID: "e"))
         XCTAssertFalse(DisplayModeEmulation.isOn(in: bottle, executable: URL(fileURLWithPath: "/x/Game.exe")))
+        XCTAssertFalse(DisplayModeEmulation.isOn(in: bottle, executables: [URL(fileURLWithPath: "/x/Game.exe")]))
+    }
+
+    /// highball#963: a game's programs are written together and the box reads the first, the one
+    /// Steam starts. What the box wrote for Bannerlord before (the Digital Companion and the mode
+    /// list's builder) reads as off for the launcher and the game, and Dark Omen, set up before
+    /// on its own program, still reads as on beside a control panel that never had it.
+    func testAGamesProgramsReadFromTheProgramSteamStarts() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "hb-modeset-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        try """
+        [Software\\\\Wine\\\\AppDefaults\\\\Mount & Blade II Bannerlord - Digital Companion.exe\\\\X11 Driver] 1798000000
+        "EmulateModeset"="y"
+
+        [Software\\\\Wine\\\\AppDefaults\\\\explorer.exe\\\\X11 Driver] 1798000000
+        "EmulateModeset"="y"
+
+        [Software\\\\Wine\\\\AppDefaults\\\\DarkOmen.exe\\\\X11 Driver] 1789674692
+        "EmulateModeset"="y"
+        """.write(to: url.appending(path: "user.reg"), atomically: true, encoding: .utf8)
+        let bottle = Bottle(url: url, settings: BottleSettings(name: "t", engineID: "e"))
+        let folder = URL(fileURLWithPath: "/g/Mount & Blade II Bannerlord")
+        let bannerlord = [folder.appending(path: "bin/Win64_Shipping_Client/TaleWorlds.MountAndBlade.Launcher.exe"),
+                          folder.appending(path: "bin/Win64_Shipping_Client/Bannerlord.exe"),
+                          folder.appending(path: "Mount & Blade II Bannerlord - Digital Companion.exe")]
+        XCTAssertFalse(DisplayModeEmulation.isOn(in: bottle, executables: bannerlord))
+        XCTAssertTrue(DisplayModeEmulation.isOn(in: bottle, executables: [URL(fileURLWithPath: "/g/PRG_ENG/DarkOmen.exe"),
+                                                                           URL(fileURLWithPath: "/g/PRG_ENG/dgVoodooCpl.exe")]))
+        XCTAssertFalse(DisplayModeEmulation.isOn(in: bottle, executables: []))
+    }
+
+    /// Turning one game off leaves the mode list's builder on while another game has it, and
+    /// none of the game's own programs counts as another game.
+    func testTheListBuilderLooksPastAllOfTheGamesPrograms() {
+        let reg = """
+        [Software\\Wine\\AppDefaults\\TaleWorlds.MountAndBlade.Launcher.exe\\X11 Driver] 1798000000
+        "EmulateModeset"="y"
+
+        [Software\\Wine\\AppDefaults\\Bannerlord.exe\\X11 Driver] 1798000000
+        "EmulateModeset"="y"
+
+        [Software\\Wine\\AppDefaults\\explorer.exe\\X11 Driver] 1798000000
+        "EmulateModeset"="y"
+        """
+        let programs = ["TaleWorlds.MountAndBlade.Launcher.exe", "bannerlord.exe"]
+        XCTAssertFalse(DisplayModeEmulation.othersOn(userReg: reg, except: programs))
+        XCTAssertTrue(DisplayModeEmulation.othersOn(userReg: reg, except: ["TaleWorlds.MountAndBlade.Launcher.exe"]), "Bannerlord.exe is another program")
+        let withFNAF = reg + """
+
+
+        [Software\\Wine\\AppDefaults\\FiveNightsatFreddys.exe\\X11 Driver] 1759750000
+        "EmulateModeset"="y"
+        """
+        XCTAssertTrue(DisplayModeEmulation.othersOn(userReg: withFNAF, except: programs))
     }
 }
 

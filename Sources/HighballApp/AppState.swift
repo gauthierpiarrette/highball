@@ -2530,6 +2530,25 @@ final class AppState {
     private func forgetProgramExecutables() {
         executableCache.removeAll()
         executableMisses.removeAll()
+        programsCache.removeAll()
+    }
+
+    /// The programs a per-program setting (Display mode) is written for. For a Steam game: what
+    /// the environment's Steam starts for it, the programs beside that, then the largest program
+    /// found above (GamePrograms, highball#963); for the rest, that program alone. Steam's
+    /// app database is read once per item and the answer kept as long as the program's.
+    private var programsCache: [String: [URL]] = [:]
+    func programExecutables(for item: LibraryItem) -> [URL] {
+        if let hit = programsCache[item.id] { return hit }
+        let guess = programExecutable(for: item)
+        var found = guess.map { [$0] } ?? []
+        if item.source == .steam, let appID = item.steamAppID, let folder = programFolder(for: item),
+           let bottle = bottles.first(where: { $0.name == item.bottleName }), let root = SteamLibrary.steamRoot(of: bottle) {
+            let launch = (try? SteamAppInfo.read(steamRoot: root, only: [appID]))?[appID]?.windowsLaunchExecutables ?? []
+            found = GamePrograms.programs(in: folder, launchExecutables: launch, guess: guess)
+        }
+        if !found.isEmpty || programFolder(for: item) != nil { programsCache[item.id] = found }
+        return found
     }
     func programExecutable(for item: LibraryItem) -> URL? {
         if let hit = executableCache[item.id] { return hit }
@@ -2597,42 +2616,53 @@ final class AppState {
     /// user.reg is a megabyte in a used bottle; keep the answer until the file changes.
     private var displayModeCache: [String: (modified: Date, on: Bool)] = [:]
     func displayModeEmulation(in bottle: Bottle, executable exe: URL) -> Bool {
+        displayModeEmulation(in: bottle, executables: [exe])
+    }
+    /// For a game's programs (programExecutables), written together and read from the first.
+    func displayModeEmulation(in bottle: Bottle, executables: [URL]) -> Bool {
         _ = registryVersion
         let reg = bottle.url.appending(path: "user.reg")
         let modified = (try? reg.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-        let key = bottle.name + "|" + exe.lastPathComponent
+        let key = Self.displayModeKey(bottle, executables)
         // A write made while the environment runs sits in Wine's server until it saves user.reg,
         // seconds later or at exit, so the file still says off and the box sprang back
         // unchecked (highball-db#350: "it doesn't let me check the box"). What was just written
         // stands until the file is newer than the write.
         if let written = displayModeWritten[key], written.at > modified { return written.on }
         if let hit = displayModeCache[key], hit.modified == modified { return hit.on }
-        let on = DisplayModeEmulation.isOn(in: bottle, executable: exe)
+        let on = DisplayModeEmulation.isOn(in: bottle, executables: executables)
         displayModeCache[key] = (modified, on)
         return on
     }
+    private static func displayModeKey(_ bottle: Bottle, _ executables: [URL]) -> String {
+        bottle.name + "|" + executables.map(\.lastPathComponent).joined(separator: "|")
+    }
     func displayModeEmulation(for item: LibraryItem) -> Bool? {
-        guard let bottleName = item.bottleName, let bottle = bottles.first(where: { $0.name == bottleName }),
-              let exe = programExecutable(for: item) else { return nil }
-        return displayModeEmulation(in: bottle, executable: exe)
+        guard let bottleName = item.bottleName, let bottle = bottles.first(where: { $0.name == bottleName }) else { return nil }
+        let programs = programExecutables(for: item)
+        return programs.isEmpty ? nil : displayModeEmulation(in: bottle, executables: programs)
     }
     @ObservationIgnored private var displayModeWritten: [String: (on: Bool, at: Date)] = [:]
     func setDisplayModeEmulation(_ on: Bool, in bottle: Bottle, executable exe: URL) {
-        guard let engine = engine(for: bottle) else { return }
-        let key = bottle.name + "|" + exe.lastPathComponent
+        setDisplayModeEmulation(on, in: bottle, executables: [exe])
+    }
+    func setDisplayModeEmulation(_ on: Bool, in bottle: Bottle, executables: [URL]) {
+        guard let engine = engine(for: bottle), !executables.isEmpty else { return }
+        let key = Self.displayModeKey(bottle, executables)
+        let names = executables.map(\.lastPathComponent).joined(separator: ", ")
         displayModeWritten[key] = (on, Date())
         registryVersion += 1
         Task { @MainActor in
             let runner = WineRunner(paths: paths, engine: engine, bottle: bottle)
             do {
-                try await DisplayModeEmulation.set(on, in: runner, executable: exe)
+                try await DisplayModeEmulation.set(on, in: runner, executables: executables)
                 // Wine builds the list of display modes when the environment starts, so the
                 // emulated ones appear only after a restart. Nothing is stopped under a game.
                 if !sessionRuns(in: bottle) {
                     Task.detached { try? runner.kill() }
-                    appendLog("\(exe.lastPathComponent): emulated display mode changes \(on ? "on" : "off") in \(bottle.name); stopped the environment's background processes so its next start lists the modes.")
+                    appendLog("\(names): emulated display mode changes \(on ? "on" : "off") in \(bottle.name); stopped the environment's background processes so its next start lists the modes.")
                 } else {
-                    appendLog("\(exe.lastPathComponent): emulated display mode changes \(on ? "on" : "off") in \(bottle.name); applies once the game running there has quit and the environment restarts.")
+                    appendLog("\(names): emulated display mode changes \(on ? "on" : "off") in \(bottle.name); applies once the game running there has quit and the environment restarts.")
                 }
             } catch {
                 displayModeWritten[key] = nil
@@ -2642,9 +2672,8 @@ final class AppState {
         }
     }
     func setDisplayModeEmulation(_ on: Bool, for item: LibraryItem) {
-        guard let bottleName = item.bottleName, let bottle = bottles.first(where: { $0.name == bottleName }),
-              let exe = programExecutable(for: item) else { return }
-        setDisplayModeEmulation(on, in: bottle, executable: exe)
+        guard let bottleName = item.bottleName, let bottle = bottles.first(where: { $0.name == bottleName }) else { return }
+        setDisplayModeEmulation(on, in: bottle, executables: programExecutables(for: item))
     }
 
     /// Whether the item's program needs Direct3D 12 (`ProgramNeeds.wantsDirect3D12`), remembered
