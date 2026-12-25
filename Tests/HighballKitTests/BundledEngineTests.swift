@@ -315,10 +315,13 @@ final class BundledEngineTests: XCTestCase {
         XCTAssertFalse(EngineManifest.satisfies(current: r35, wanted: try one("x64-crossover26.3-r18")), "r35 lacks D3DMetal 4")
     }
 
-    /// r36 and r37 are r34 and r35 with one rebuilt Wine: patches 0032 to 0035, 0037, 0044 (AES-ECB decryption divided
-    /// by zero, Astroneer, highball#912) and 0045 (HB_MF_SYSMEM_VIDEO=1, Drunken Goddess Reflux, highball#903). Nothing
-    /// else differs, not even the Steam browser defaults or the Direct3D 9 rule, so only Wine downloads.
-    func testR36AndR37AreR34AndR35WithTheNewWine() throws {
+    /// r36 and r37 are r34 and r35 with one rebuilt Wine and the newer x87 helper. The Wine adds patches 0032 to 0035,
+    /// 0037 and 0043 to 0047: 0044 (AES-ECB decryption divided by zero, Astroneer, highball#912), 0045
+    /// (HB_MF_SYSMEM_VIDEO=1, Drunken Goddess Reflux, highball#903), 0046 (a TCP socket's port read again under a content
+    /// filter, highball#953) and 0047 (no wineserver assert when TCP sockets change state during a table read). The helper
+    /// is athei's x87sidecar at 052944f with x87sidecar patch 0003, which Age of Empires IV's 0032 and 0043 need. Nothing
+    /// else differs, not even the Steam browser defaults or the Direct3D 9 rule, so only those two download.
+    func testR36AndR37AreR34AndR35WithTheNewWineAndX87Helper() throws {
         let all = try manifests()
         func one(_ id: String) throws -> EngineManifest { try XCTUnwrap(all.first { $0.id == id }, "\(id) missing") }
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
@@ -326,27 +329,37 @@ final class BundledEngineTests: XCTestCase {
             let o = try one(old), n = try one(new)
             let wine = try XCTUnwrap(n.components["wine"])
             XCTAssertNotEqual(wine.sha256, o.components["wine"]?.sha256, "\(new) carries the rebuilt Wine")
-            XCTAssertEqual(wine.sha256, "00feb560f184129caa62e2e20936eddc7ca3aa3a841ea27b4ef61ffd88c088ed")
-            XCTAssertEqual(wine.size, 335_483_240)
+            XCTAssertEqual(wine.sha256, "5b164caf057aa6900e95c5ed82c4c2723c432fdcd465a237e53ed41e20834db9")
+            XCTAssertEqual(wine.size, 335_793_431)
             XCTAssertEqual(wine.url.absoluteString,
-                           "https://github.com/gauthierpiarrette/highball-engine/releases/download/engine-wine-11.0-20261225T040236Z-0033-0037-0044-0045/engine-wine-11.0-20261225T040236Z-0033-0037-0044-0045.tar.gz")
+                           "https://github.com/gauthierpiarrette/highball-engine/releases/download/engine-wine-11.0-20261225T104927Z-main-0043-0046-0047/engine-wine-11.0-20261225T104927Z-main-0043-0046-0047.tar.gz")
+            let x87 = try XCTUnwrap(n.components["x87sidecar"])
+            XCTAssertEqual(x87.sha256, "14fcf1baa0f8b74dc816cc74c3412250cf9c87d9381c3920a54a93d761020588", "\(new) carries the 052944f helper with patch 0003")
+            XCTAssertEqual(x87.size, 195_040)
+            XCTAssertEqual(x87.url.absoluteString,
+                           "https://github.com/gauthierpiarrette/highball-engine/releases/download/x87sidecar-052944f-20261225T083553Z/x87sidecar-052944f-20261225T083553Z.tar.xz")
             XCTAssertEqual(n.displayName, o.displayName.replacingOccurrences(of: String(old.suffix(3)), with: String(new.suffix(3))))
             XCTAssertEqual(n.notes?.dropFirst().map { $0 }, o.notes, "\(new)'s notes are \(old)'s under one new first note")
             XCTAssertTrue(n.notes?.first?.hasPrefix(String(new.suffix(3)) + " (") == true)
-            // Everything but the id, the name, the notes and the Wine archive's url, sha256, size, version and note is
-            // the base's, byte for byte once encoded, the Wine component's kind, licence and extraction included.
-            let base = try XCTUnwrap(o.components["wine"])
-            var wineBack = wine
-            wineBack.url = base.url; wineBack.sha256 = base.sha256; wineBack.size = base.size
-            wineBack.version = base.version; wineBack.note = base.note
+            // Everything but the id, the name, the notes and the url, sha256, size, version and note of the Wine archive
+            // and of the x87 helper is the base's, byte for byte once encoded, both components' kind, licence and
+            // extraction included.
             var same = n
-            same.id = o.id; same.displayName = o.displayName; same.notes = o.notes; same.components["wine"] = wineBack
+            same.id = o.id; same.displayName = o.displayName; same.notes = o.notes
+            for key in ["wine", "x87sidecar"] {
+                let base = try XCTUnwrap(o.components[key]), now = try XCTUnwrap(n.components[key])
+                var back = now
+                back.url = base.url; back.sha256 = base.sha256; back.size = base.size
+                back.version = base.version; back.note = base.note
+                same.components[key] = back
+            }
             XCTAssertEqual(String(decoding: try encoder.encode(same), as: UTF8.self), String(decoding: try encoder.encode(o), as: UTF8.self),
-                           "\(new) differs from \(old) by more than its Wine archive")
+                           "\(new) differs from \(old) by more than its Wine archive and its x87 helper")
         }
         let r34 = try one("x64-crossover26.3-r34"), r35 = try one("x64-crossover26.3-r35")
         let r36 = try one("x64-crossover26.3-r36"), r37 = try one("x64-crossover26.3-r37")
         XCTAssertEqual(r36.components["wine"]?.sha256, r37.components["wine"]?.sha256, "one Wine build behind both, downloaded once")
+        XCTAssertEqual(r36.components["x87sidecar"]?.sha256, r37.components["x87sidecar"]?.sha256, "one helper behind both")
         XCTAssertTrue(EngineManifest.satisfies(current: r36, wanted: try one("x64-crossover26.3-r18")), "r36 carries D3DMetal 4")
         XCTAssertFalse(EngineManifest.satisfies(current: r37, wanted: try one("x64-crossover26.3-r18")), "r37 lacks D3DMetal 4")
         // Who gets them: a pin is offered the newest revision that carries it, so a new environment (on the default
