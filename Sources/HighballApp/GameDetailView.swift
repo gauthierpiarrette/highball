@@ -267,7 +267,7 @@ struct GameDetailView: View {
                     .help(L("Game settings"))
                 }
             }
-            if item.installed, !blocked { willDoCard }
+            if item.readyOnWindows, !blocked { willDoCard }
             libraryInfo
         }
     }
@@ -802,7 +802,11 @@ struct GameDetailView: View {
                 }
                 .buttonStyle(.borderedProminent).controlSize(.large).tint(HB.amber)
                 .disabled(state.macPlayUnavailable(item))
-                if item.installed {
+                if item.needsSteamUpdate, let bottle {
+                    Button(state.steamLauncherTitle(in: bottle)) { state.showSteam(in: bottle) }
+                        .controlSize(.large).disabled(state.busy)
+                    steamUpdateNote
+                } else if item.installed {
                     // Not while the Mac build Highball started runs: one build at a time.
                     Button(L("Play the Windows version")) { commitTypedArguments(); state.play(item, windowsBuild: true) }
                         .controlSize(.large).disabled(state.busy || blocked || state.isRunningNow(item))
@@ -810,7 +814,17 @@ struct GameDetailView: View {
                     Text(item.source == .steam ? L("Starts through Steam for Mac.") : L("Opens the Mac version, without Wine."))
                         .font(.callout).foregroundStyle(.secondary)
                 }
-            } else if item.installed {
+            } else if item.needsSteamUpdate, let bottle {
+                Button { state.showSteam(in: bottle) } label: {
+                    primaryActionLabel(state.steamLauncherTitle(in: bottle), symbol: "arrow.triangle.2.circlepath")
+                }
+                .buttonStyle(.borderedProminent).controlSize(.large).tint(HB.amber).disabled(state.busy)
+                steamUpdateNote
+                if item.installedOnMac {
+                    Button(L("Play on Mac")) { commitTypedArguments(); state.playOnMac(item) }.controlSize(.large)
+                        .disabled(state.macPlayUnavailable(item))
+                }
+            } else if item.readyOnWindows {
                 Button { commitTypedArguments(); state.play(item) } label: {
                     primaryActionLabel(L("Play"), symbol: "play.fill")
                 }
@@ -891,6 +905,11 @@ struct GameDetailView: View {
                 Text(L("Not installed.")).font(.callout).foregroundStyle(.secondary)
             }
         }
+    }
+
+    private var steamUpdateNote: some View {
+        Text(L("The Windows version is installed. Finish the update in Steam’s Downloads before playing."))
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
     private func localizedWillDo(_ line: GamePageCopy.WillDo) -> String {
@@ -1133,7 +1152,14 @@ struct GameDetailView: View {
                             HStack(alignment: .firstTextBaseline, spacing: 12) {
                                 Text(L("Also installed in")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
                                 Text(other).font(.callout)
-                                Button(L("Play there")) { commitTypedArguments(); state.play(item.homed(in: other)) }.controlSize(.small)
+                                let copy = item.homed(in: other)
+                                if copy.needsSteamUpdate, let environment = state.bottles.first(where: { $0.name == other }) {
+                                    Button(state.steamLauncherTitle(in: environment)) { state.showSteam(in: environment) }
+                                        .controlSize(.small).disabled(state.busy)
+                                    Text(L("Update required")).font(.caption).foregroundStyle(.secondary)
+                                } else {
+                                    Button(L("Play there")) { commitTypedArguments(); state.play(copy) }.controlSize(.small)
+                                }
                             }
                         }
                         HStack(alignment: .firstTextBaseline, spacing: 12) {
