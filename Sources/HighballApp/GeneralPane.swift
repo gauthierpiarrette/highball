@@ -32,6 +32,7 @@ struct GeneralPane: View {
                                      detail: L("Play a sound and briefly show a badge when you unlock an achievement."),
                                      isOn: $achievementPopups, preview: state.previewAchievementPopup)
                 }
+                ShortcutFolderPreferences()
                 PreferenceSection(title: L("Highball updates")) {
                     PreferenceToggle(title: L("Get beta builds"),
                                      detail: L("Beta versions arrive early and may be less stable. If you opt out, you’ll keep your build until a newer stable release."),
@@ -43,6 +44,31 @@ struct GeneralPane: View {
             }
             .padding(28)
             .frame(maxWidth: 820)
+        }
+    }
+}
+
+private struct ShortcutFolderPreferences: View {
+    @Environment(AppState.self) private var state
+
+    var body: some View {
+        PreferenceSection(title: L("Mac shortcut folder"),
+                          subtitle: L("New game and launcher shortcuts go here. Existing shortcuts stay where you put them.")) {
+            VStack(alignment: .leading, spacing: 10) {
+                Label {
+                    Text(verbatim: (state.shortcutFolder.path as NSString).abbreviatingWithTildeInPath)
+                        .font(.callout.monospaced()).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: "folder").foregroundStyle(HB.amber)
+                }
+                HStack {
+                    Button(L("Choose folder…")) { state.chooseShortcutFolder() }
+                    Button(L("Use default folder")) { state.shortcutFolderPath = nil }
+                        .disabled(state.shortcutFolderPath == nil)
+                }
+            }
+            .padding(.vertical, 12)
         }
     }
 }

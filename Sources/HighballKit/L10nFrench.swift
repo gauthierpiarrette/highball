@@ -69,7 +69,6 @@ extension L10n {
         "Copy Highball to Applications and open that copy before installing the command-line tool.": "Copiez Highball dans Applications et ouvrez cette copie avant d’installer l’outil en ligne de commande.",
         "A file already exists at %@. Move it before installing this copy.": "Un fichier existe déjà à l’emplacement %@. Déplacez-le avant d’installer cette copie.",
         "Highball can add to PATH when ~/.zprofile is a regular file.": "Highball peut modifier le PATH si ~/.zprofile est un fichier ordinaire.",
-        "Shortcuts": "Raccourcis",
         "Mac shortcut folder": "Dossier des raccourcis Mac",
         "Choose folder…": "Choisir un dossier…",
         "Use default folder": "Utiliser le dossier par défaut",
