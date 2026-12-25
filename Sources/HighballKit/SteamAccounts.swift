@@ -181,9 +181,9 @@ extension SteamAccounts {
     /// Every account across the environments' Steams, once each, sorted by display name: what the
     /// library's account menu lists and steamAccountName answers from. An account seen by two
     /// Steams keeps the profile name of the one it signed in to last (accounts(in:byBottle:)), so
-    /// a renamed profile shows its new name everywhere. Picking the first copy in dictionary order
-    /// gave the old name or the new one depending on the launch, while the game page's menu showed
-    /// the new one.
+    /// the library shows a renamed profile by its new name at every launch. Picking the first copy
+    /// in dictionary order gave the old name or the new one depending on the launch. A game page
+    /// names accounts from the Steams holding that game (AppState.steamAccounts(for:)).
     public static func everyAccount(byBottle: [String: [SteamAccount]]) -> [SteamAccount] {
         accounts(in: byBottle.keys.sorted(), byBottle: byBottle).sorted {
             let order = $0.displayName.localizedCaseInsensitiveCompare($1.displayName)

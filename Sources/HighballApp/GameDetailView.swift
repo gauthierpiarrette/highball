@@ -1258,8 +1258,10 @@ struct GameDetailView: View {
         // The accounts of the Steams that hold this game, its other copies' included: an account
         // no copy's Steam has seen is no answer here.
         let accounts = state.steamAccounts(for: item)
+        // Names from the same Steams as the menu and the Installed by row, so all three agree when
+        // a profile was renamed in an environment without a copy of the game.
         let names = owners.reason == .unknown ? [L("Any account")]
-            : owners.accounts.compactMap { state.steamAccountName($0) }.sorted()
+            : owners.accounts.compactMap { id in accounts.first { $0.id == id }?.displayName ?? state.steamAccountName(id) }.sorted()
         let why: String = switch owners.reason {
         case .chosen: L("set by you")
         case .installed: L("installed it")
