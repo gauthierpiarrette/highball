@@ -40,4 +40,43 @@ final class LogFilterTests: XCTestCase {
         let lines = ["# gin header", "a", "b", "a", "b"]
         XCTAssertEqual(lines.flatMap { f.feed($0) } + f.finish(), lines)
     }
+
+    func testServerAndClientCountTheSameLogTowardsTheCap() throws {
+        let log = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try Data().write(to: log)
+        defer { try? FileManager.default.removeItem(at: log) }
+        func drain(_ text: String) throws {
+            let pipe = Pipe()
+            let writer = try WineRunner.appendHandle(for: log)
+            defer { try? writer.close() }
+            try pipe.fileHandleForWriting.write(contentsOf: Data(text.utf8))
+            try pipe.fileHandleForWriting.close()
+            var filter = LogFilter(capBytes: 128)
+            filter.drain(pipe.fileHandleForReading, to: writer, shared: true)
+        }
+        try drain("client line\n")
+        try drain("server\n" + String(repeating: "s", count: 120) + "\n")
+        try drain("late output\n")
+        let text = try String(contentsOf: log, encoding: .utf8)
+        XCTAssertTrue(text.hasPrefix("client line\nserver\n"))
+        XCTAssertEqual(text.components(separatedBy: "# log capped at").count, 2)
+        XCTAssertFalse(text.contains("late output"))
+    }
+
+    func testClientDrainKeepsRawDiagnosticsAndFiltersTheLiveLogLikeTheFile() throws {
+        let log = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try Data().write(to: log)
+        defer { try? FileManager.default.removeItem(at: log) }
+        let pipe = Pipe()
+        let writer = try WineRunner.appendHandle(for: log)
+        defer { try? writer.close() }
+        try pipe.fileHandleForWriting.write(contentsOf: Data("start\nerror\nerror\nerror".utf8))
+        try pipe.fileHandleForWriting.close()
+        var filter = LogFilter()
+        var raw: [String] = [], live: [String] = []
+        filter.drain(pipe.fileHandleForReading, to: writer, onLine: { raw.append($0) }, onOutput: { live.append($0) })
+        XCTAssertEqual(raw, ["start", "error", "error", "error"])
+        XCTAssertEqual(live, ["start", "error", "# the line above repeated 2 more times"])
+        XCTAssertEqual(try String(contentsOf: log, encoding: .utf8), live.joined(separator: "\n") + "\n")
+    }
 }

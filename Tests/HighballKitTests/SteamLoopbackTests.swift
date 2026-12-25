@@ -29,17 +29,14 @@ final class SteamLoopbackTests: XCTestCase {
         XCTAssertNotNil(SteamRestart.reason(live: [key: helper + ".other"], wanted: [:], wantedRenderer: "dxmt"))
     }
 
-    func testLateServerErrorDoesNotOverwriteTheExitLine() throws {
-        let log = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        try Data().write(to: log)
-        defer { try? FileManager.default.removeItem(at: log) }
-        let server = try WineRunner.appendHandle(for: log)
-        let footer = try WineRunner.appendHandle(for: log)
-        defer { try? server.close(); try? footer.close() }
-        try server.write(contentsOf: Data("starting\n".utf8))
-        try footer.write(contentsOf: Data("# exit=0\n".utf8))
-        try server.write(contentsOf: Data("late error\n".utf8))
-        XCTAssertEqual(try String(contentsOf: log, encoding: .utf8), "starting\n# exit=0\nlate error\n")
+    func testOnlyAnUnpatchedServerGetsTheSkipNote() {
+        let key = "DYLD_INSERT_LIBRARIES"
+        let helper = "/Application Support/engine/frameworks/libhbsteamloopback.dylib"
+        XCTAssertNil(SteamLoopback.skipNote(live: [key: "/audio:\(helper):/other"]))
+        XCTAssertNil(SteamLoopback.skipNote(live: [key: "libhbsteamloopback.dylib"]))
+        XCTAssertNotNil(SteamLoopback.skipNote(live: [key: helper + ".other"]))
+        XCTAssertNotNil(SteamLoopback.skipNote(live: ["WINEMSYNC": "1"]))
+        XCTAssertNil(SteamLoopback.skipNote(live: nil))
     }
 
     func testSteamStartsTheServerOnlyWhenTheEngineShipsTheFixAndTheBottleAllowsIt() async throws {
@@ -58,12 +55,20 @@ final class SteamLoopbackTests: XCTestCase {
         let script = """
         #!/bin/sh
         echo "server soft=$(ulimit -Sn) hard=$(ulimit -Hn)" >&2
-        test "$(ulimit -Sn)" = "$(ulimit -Hn)"
+        test "$(ulimit -Sn)" = "$(ulimit -Hn)" || exit 1
+        for i in 1 2 3; do echo 'server warning' >&2; done
+        printf 'last server line' >&2
         """
         try script.write(to: engine.wineserverBinary, atomically: true, encoding: .utf8)
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: engine.wineserverBinary.path)
-        func launch(_ program: String, extra: [String: String] = [:]) async throws -> String {
+        func launch(_ program: String, extra: [String: String] = [:], waitFor: String? = nil) async throws -> String {
             let result = try await runner.run([program], renderer: .wined3d, extraEnvironment: extra)
+            if let waitFor {
+                for _ in 0..<100 {
+                    if try String(contentsOf: result.log, encoding: .utf8).contains(waitFor) { break }
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+            }
             return try String(contentsOf: result.log, encoding: .utf8)
         }
 
@@ -77,14 +82,19 @@ final class SteamLoopbackTests: XCTestCase {
         let other = try await launch("steamwebhelper.exe")
         XCTAssertFalse(disabled.contains("loopback fix"))
         XCTAssertFalse(other.contains("loopback fix"))
-        let enabled = try await launch("Steam.exe")
+        let enabled = try await launch("Steam.exe", waitFor: "last server line")
         XCTAssertTrue(enabled.contains("server soft="), enabled)
+        XCTAssertEqual(enabled.components(separatedBy: "server warning").count, 2, enabled)
+        XCTAssertTrue(enabled.contains("# the line above repeated 2 more times"), enabled)
+        XCTAssertTrue(enabled.contains("last server line\n"), enabled)
+        XCTAssertTrue(enabled.contains("# exit=0"), enabled)
         XCTAssertTrue(enabled.contains("started wineserver with the Steam loopback fix"), enabled)
     }
 
     func testServerStartupFailureFallsBackToWine() {
         let missing = URL(fileURLWithPath: #filePath).appending(path: "missing")
-        XCTAssertFalse(SteamLoopback.startServer(missing, environment: [:], log: .nullDevice))
-        XCTAssertFalse(SteamLoopback.startServer(URL(fileURLWithPath: "/usr/bin/false"), environment: [:], log: .nullDevice))
+        let log = URL(fileURLWithPath: "/dev/null")
+        XCTAssertFalse(SteamLoopback.startServer(missing, environment: [:], log: log))
+        XCTAssertFalse(SteamLoopback.startServer(URL(fileURLWithPath: "/usr/bin/false"), environment: [:], log: log))
     }
 }

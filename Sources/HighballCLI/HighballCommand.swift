@@ -5,6 +5,14 @@ import HighballKit
 package struct HighballCommand: AsyncParsableCommand {
     package init() {}
 
+    /// A server can outlive both a CLI command and the app's Leave Running & Quit.
+    package static func filterServerLogIfRequested() -> Bool {
+        guard CommandLine.arguments.dropFirst().elementsEqual([LogFilter.serverArgument]) else { return false }
+        var filter = LogFilter()
+        filter.drain(.standardInput, to: .standardOutput, shared: true)
+        return true
+    }
+
     package static let configuration = CommandConfiguration(
         commandName: "highball",
         abstract: "Highball — run Windows games on Apple Silicon. Free, open, engine-agnostic.",

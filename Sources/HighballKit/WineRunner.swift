@@ -71,8 +71,7 @@ public struct WineRunner: Sendable {
         return base
     }
 
-    /// The server keeps stderr after the client exits. Both it and the drain can
-    /// write after the exit footer, so every writer must append at write time.
+    /// Both drains can write after the exit footer, so every writer must append at write time.
     static func appendHandle(for log: URL) throws -> FileHandle {
         let fd = open(log.path, O_WRONLY | O_APPEND | O_CLOEXEC)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
@@ -233,20 +232,23 @@ public struct WineRunner: Sendable {
         }
         var processEnvironment = inherited.merging(env) { $1 }
         processEnvironment[SteamRestart.customEnvironmentKeysMarker] = nil
+        var sharedLog = false
         if let program = args.first, Self.isSteamExecutable(program) {
             processEnvironment[SteamRestart.customEnvironmentKeysMarker] = SteamRestart.encodeCustomEnvironmentKeys(
                 bottle.settings.customEnvironmentKeys + Array(extraEnvironment.keys), in: env
             )
             if env["HB_STEAM_LOOPBACK"] != "0", let library = engine.steamLoopbackLibrary {
-                let note: String
-                if ProcessTable.liveServer(forPrefix: bottle.url) != nil {
-                    note = "wineserver is already running, skipped starting it with the Steam loopback fix"
+                let note: String?
+                // A failed environment read must not start a second server.
+                if let pid = ProcessTable.liveServer(forPrefix: bottle.url) {
+                    note = SteamLoopback.skipNote(live: ProcessTable.commandLineAndEnvironment(of: pid)?.environment)
                 } else {
                     let server = SteamLoopback.serverEnvironment(processEnvironment, library: library)
-                    let started = SteamLoopback.startServer(engine.wineserverBinary, environment: server, log: logHandle)
+                    let started = SteamLoopback.startServer(engine.wineserverBinary, environment: server, log: logURL)
+                    sharedLog = started
                     note = started ? "started wineserver with the Steam loopback fix" : "could not start wineserver with the Steam loopback fix, continuing with Wine's own launch"
                 }
-                try? logHandle.write(contentsOf: Data("# note: \(note)\n".utf8))
+                if let note { try? logHandle.write(contentsOf: Data("# note: \(note)\n".utf8)) }
             }
         }
         process.environment = processEnvironment
@@ -290,31 +292,11 @@ public struct WineRunner: Sendable {
             // legacy write raises an ObjC exception on a closed handle, uncaught on this thread,
             // and aborted the whole app (issues #13/#15, crash report confirmed). The throwing
             // write(contentsOf:) can't raise; a failed log write is dropped, never fatal.
-            DispatchQueue.global(qos: .utility).async {
-                var buffer = Data()
-                // Repeated lines are collapsed and the log is capped (LogFilter, highball#224),
-                // for the file and for the live log alike.
+            DispatchQueue.global(qos: .utility).async { [sharedLog] in
                 var filter = LogFilter()
-                while true {
-                    let chunk = reader.availableData
-                    if chunk.isEmpty { break }
-                    buffer.append(chunk)
-                    var out = ""
-                    while let nl = buffer.firstIndex(of: 0x0A) {
-                        let line = String(decoding: buffer[..<nl], as: UTF8.self)
-                        buffer.removeSubrange(...nl)
-                        if line.contains("import_dll") { importFailures.append(line) }
-                        for kept in filter.feed(line) {
-                            out += kept + "\n"
-                            onOutput?(kept)
-                        }
-                    }
-                    if !out.isEmpty { try? logHandle.write(contentsOf: Data(out.utf8)) }
-                }
-                var rest = filter.finish()
-                if !buffer.isEmpty { rest += filter.feed(String(decoding: buffer, as: UTF8.self)) + filter.finish() }
-                for kept in rest { onOutput?(kept) }
-                if !rest.isEmpty { try? logHandle.write(contentsOf: Data((rest.joined(separator: "\n") + "\n").utf8)) }
+                filter.drain(reader, to: logHandle, shared: sharedLog, onLine: { line in
+                    if line.contains("import_dll") { importFailures.append(line) }
+                }, onOutput: onOutput)
                 try? logHandle.close()
             }
           }
