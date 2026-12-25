@@ -438,11 +438,7 @@ public struct WineRunner: Sendable {
         // A pin's own mode is a preference recorded by a recipe or a person, not a demand: when
         // this engine cannot run it, the environment's mode applies (and degrades in turn if it
         // must), with a note, rather than a launch that dies before Wine (#61).
-        var renderer = pin.renderer
-        if let wanted = renderer, let why = wanted.unavailableReason(in: engine) {
-            onOutput?("note: \(pin.name) asks for \(Renderer.displayName(wanted)), but \(why) Using the environment's mode.")
-            renderer = nil
-        }
+        let renderer = pin.renderer?.ifAvailable(in: engine, for: pin.name) { onOutput?("note: \($0)") }
         // cwd = the exe's folder, as a Windows shortcut would — games with relative asset paths need it.
         // Wine gets the path through the link by its Windows name, since that path has no Mac side.
         let throughLink = exe.path != named.path

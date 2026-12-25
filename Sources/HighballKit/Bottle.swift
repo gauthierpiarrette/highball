@@ -223,6 +223,14 @@ public enum Renderer: String, Codable, CaseIterable, Sendable {
         }
     }
 
+    /// A saved preference on a path without Play's licence prompt can fall back to the
+    /// environment. Explicit launch requests still go through effectiveRenderer unchanged.
+    public func ifAvailable(in engine: InstalledEngine, for program: String, note: (String) -> Void) -> Renderer? {
+        guard let why = unavailableReason(in: engine) else { return self }
+        note("\(program) asks for \(Self.displayName(self)), but \(why) Using the environment's mode.")
+        return nil
+    }
+
     /// The order a bottle-level setting degrades in when its renderer cannot run: Highball's
     /// default first, then Vulkan, then Wine's own D3D, which every engine has.
     public static let fallbackOrder: [Renderer] = [.dxmt, .dxvk, .wined3d]
@@ -498,15 +506,28 @@ public struct BottleSettings: Codable, Sendable {
     /// for every other game on the Wine 11 engines (highball#198). Merged into the launch after
     /// `environment`, for the game the recipe is for and nothing else.
     public var gameEnvironment: [String: [String: String]] = [:]
+    /// Modes set by game recipes in this bottle, keyed by database id like gameEnvironment.
+    /// The player's own per-game choices live separately in LibraryStore.
+    public var gameRenderers: [String: Renderer] = [:]
     public var pins: [Pin] = []
     public var recipes: [String] = []
     public var created: Date = Date()
 
-    enum CodingKeys: String, CodingKey { case formatVersion, name, engineID, renderer, rendererExplicit, windowsVersion, sync, metalHUD, advertiseAVX, dxvkAsync, dlssEnabled, fpsCap, frameGen, frameGenAdaptive, frameGenFlowScale, frameGenPerformance, frameGenForceVsync, commandIsControl, commandIsControlSynced, dpiScale, retinaAt100, dllOverrides, dxvkAppConfig, dllOverridesSynced, engineAppDefaultsSynced, keepFilesInside, externalDrives, environment, gameEnvironment, pins, recipes, created }
+    enum CodingKeys: String, CodingKey { case formatVersion, name, engineID, renderer, rendererExplicit, windowsVersion, sync, metalHUD, advertiseAVX, dxvkAsync, dlssEnabled, fpsCap, frameGen, frameGenAdaptive, frameGenFlowScale, frameGenPerformance, frameGenForceVsync, commandIsControl, commandIsControlSynced, dpiScale, retinaAt100, dllOverrides, dxvkAppConfig, dllOverridesSynced, engineAppDefaultsSynced, keepFilesInside, externalDrives, environment, gameEnvironment, gameRenderers, pins, recipes, created }
 
     /// The variables `gameID`'s recipe scoped to it; empty for a game without any, or with no id.
     public func environment(forGame gameID: String?) -> [String: String] {
         gameID.flatMap { gameEnvironment[$0] } ?? [:]
+    }
+
+    /// The launch and Steam restart check use the same request. The player's game and
+    /// program choices both take priority over a mode supplied by a recipe.
+    public func launchRenderer(for entry: GameDBEntry?, requested: Renderer? = nil,
+                               gameOverride: Renderer? = nil, pin: Renderer? = nil) -> Renderer? {
+        // Without a recipe mode, leave the pin to the usual row and Direct3D 12 checks.
+        let recipeMode = entry.flatMap { gameRenderers[$0.id] }
+        return Renderer.launchRequest(requested: requested, gameOverride: gameOverride ?? recipeMode.map { pin ?? $0 },
+                                      nativeVulkan: entry?.nativeVulkan == true)
     }
 
     /// Every variable name a launch in this bottle can carry beyond the engine's own: the
@@ -562,6 +583,7 @@ public struct BottleSettings: Codable, Sendable {
         commandIsControlSynced = try c.decodeIfPresent(Bool.self, forKey: .commandIsControlSynced)
         environment = try c.decodeIfPresent([String: String].self, forKey: .environment) ?? [:]
         gameEnvironment = try c.decodeIfPresent([String: [String: String]].self, forKey: .gameEnvironment) ?? [:]
+        gameRenderers = try c.decodeIfPresent([String: Renderer].self, forKey: .gameRenderers) ?? [:]
         pins = try c.decodeIfPresent([Pin].self, forKey: .pins) ?? []
         recipes = try c.decodeIfPresent([String].self, forKey: .recipes) ?? []
         created = try c.decodeIfPresent(Date.self, forKey: .created) ?? Date()

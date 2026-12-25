@@ -102,7 +102,7 @@ public enum GamePageCopy {
     /// mode without it gives way at Play (`Renderer.direct3D12TakeOver`) and the plan says so.
     public static func willDo(_ entry: GameDBEntry?, recipe: Recipe?, applied: Bool,
                               bottleRenderer: Renderer, explicit: Bool = false, gameOverride: Renderer? = nil,
-                              needsDirect3D12: Bool = false,
+                              recipeRenderer: Renderer? = nil, needsDirect3D12: Bool = false,
                               osMajor: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion) -> [WillDo] {
         var items: [WillDo] = []
         let rowMode = entry?.effectiveRenderer(osMajor: osMajor)
@@ -112,6 +112,8 @@ public enum GamePageCopy {
             items.append(WillDo(text: L10n.translate("Let it draw with Vulkan directly; the graphics mode does not apply to this game")))
         } else if let gameOverride {
             items.append(WillDo(text: L10n.format("Use %@ for this game (set by you); the environment stays on %@", String(describing: plainName(gameOverride)), String(describing: plainName(bottleRenderer)))))
+        } else if let recipeRenderer {
+            items.append(WillDo(text: L10n.format("This game's fix uses %@. The environment stays on %@", plainName(recipeRenderer), plainName(bottleRenderer))))
         } else if givesWay {
             // The launch switches (Renderer.direct3D12TakeOver); the plan must not promise the
             // environment's mode for a game that cannot run in it.
@@ -247,15 +249,18 @@ public enum GamePageCopy {
 extension GamePageCopy {
     /// The consequence sentence of the D3DMetal ask, from the row: "will not start" only when
     /// no other renderer is recorded as working, "runs faster with it" when one is.
-    public static func d3dMetalAsk(title: String, entry: GameDBEntry?) -> String {
-        // Asked because the environment (or a pinned program) is set to D3DMetal, not because
-        // the row needs it (#61): say where the setting came from and that the default runs.
-        guard entry?.effectiveRenderer() == .d3dmetal else {
+    public static func d3dMetalAsk(title: String, entry: GameDBEntry?, recipeRenderer: Renderer? = nil) -> String {
+        let consequence: String
+        if recipeRenderer == .d3dmetal {
+            consequence = L10n.format("The fix for %@ requests D3DMetal for this game only.", title)
+        } else if entry?.effectiveRenderer() == .d3dmetal {
+            consequence = otherWorkingRenderer(entry).map {
+                L10n.format("Without it, %@ still runs on %@, which was recorded as working, but slower.", title, plainName($0))
+            } ?? L10n.format("The database records no other graphics mode as working for %@, so without it Highball has nothing else to try.", title)
+        } else {
+            // The environment or a pinned program requested D3DMetal (#61).
             return L10n.format("The environment %@ runs in is set to D3DMetal, which needs Apple's licence accepted for its engine. Turning it on means accepting that licence, which allows non-commercial use; nothing downloads and nothing is sent to Apple. Playing with DXMT, Highball's default, works for most games.", String(describing: title))
         }
-        let consequence = otherWorkingRenderer(entry).map {
-            L10n.format("Without it, %@ still runs on %@, which was recorded as working, but slower.", String(describing: title), String(describing: plainName($0)))
-        } ?? L10n.format("The database records no other graphics mode as working for %@, so without it Highball has nothing else to try.", String(describing: title))
         return L10n.format("Highball already includes it. Turning it on means accepting Apple's licence, which allows non-commercial use. %@ Nothing to download and nothing sent to Apple.", String(describing: consequence))
     }
 

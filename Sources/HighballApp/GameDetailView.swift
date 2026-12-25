@@ -80,9 +80,17 @@ struct GameDetailView: View {
         return state.runningSessions.first { $0.title == item.title && $0.bottleName == item.bottleName }
     }
     private var verdict: GamePageCopy.Verdict { GamePageCopy.verdict(entry, myChip: state.machineChip) }
+    /// Show the mode Play will sync, even before the first launch after a database update.
+    private var recipeRenderer: Renderer? {
+        guard entry?.nativeVulkan != true else { return nil }
+        guard let recipe = fixRecipe else { return bottle?.settings.launchRenderer(for: entry) }
+        guard !recipe.isOptIn || bottle?.settings.recipes.contains(recipe.id) == true else { return nil }
+        return recipe.gameRenderer
+    }
     private var willDo: [GamePageCopy.WillDo] {
         GamePageCopy.willDo(entry, recipe: fixRecipe, applied: fixApplied, bottleRenderer: bottle?.settings.renderer ?? .dxvk,
                             explicit: (bottle?.settings.rendererExplicit ?? false) && fixRecipe?.isPreviewRoute != true, gameOverride: state.rendererOverride(for: item),
+                            recipeRenderer: recipeRenderer,
                             needsDirect3D12: item.installed && entry?.nativeVulkan != true && state.programNeedsDirect3D12(item))
     }
     private var engineName: String? { bottle.flatMap { state.engine(for: $0) }?.displayName }
@@ -941,7 +949,7 @@ struct GameDetailView: View {
             }
             if let held = GamePageCopy.rowRendererHeldBack(entry, bottleRenderer: bottle?.settings.renderer ?? .dxvk,
                                                            explicit: bottle?.settings.rendererExplicit ?? false,
-                                                           gameOverride: state.rendererOverride(for: item),
+                                                           gameOverride: state.rendererOverride(for: item) ?? recipeRenderer,
                                                            needsDirect3D12: item.installed && state.programNeedsDirect3D12(item)),
                let engine = bottle.flatMap({ state.engine(for: $0) }), held.availability(in: engine) == .available {
                 Button(String(format: L("Use %@ for this game"), GamePageCopy.plainName(held))) {
@@ -1003,7 +1011,8 @@ struct GameDetailView: View {
                                     Picker("", selection: Binding(
                                         get: { state.rendererOverride(for: item)?.rawValue ?? "" },
                                         set: { state.setRendererOverride(Renderer(rawValue: $0), for: item.id) })) {
-                                        Text(L("Environment's mode")).tag("")
+                                        Text(recipeRenderer.map { String(format: L("Game fix (%@)"), GamePageCopy.plainName($0)) }
+                                             ?? L("Environment's mode")).tag("")
                                         // Shipped modes, licence accepted or not: a pick that still
                                         // needs Apple's licence is asked for at Play (highball#138).
                                         ForEach(Renderer.allCases.filter { $0.availability(in: engine) != .notShipped }, id: \.self) { r in

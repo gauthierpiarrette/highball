@@ -353,6 +353,143 @@ final class RendererAvailabilityTests: EnglishCopyTestCase {
 
     // MARK: A recipe
 
+    func testLibraryPlayKeepsTheProgramsModeAheadOfItsRecipe() throws {
+        var settings = bottle(renderer: .dxmt).settings
+        let pin = Pin(name: "One", path: "One.exe", renderer: .dxvk)
+        let row = try JSONDecoder().decode(GameDBEntry.self, from: Data("""
+        {"id":"one","title":"One","status":"community"}
+        """.utf8))
+        XCTAssertNil(settings.launchRenderer(for: row, pin: pin.renderer), "a pin alone is not an explicit launch request")
+        settings.gameRenderers[row.id] = .d3dmetal
+        let request = settings.launchRenderer(for: row, pin: pin.renderer)
+        XCTAssertEqual(request, .dxvk)
+        XCTAssertEqual(pin.launching(with: request).renderer, .dxvk)
+        XCTAssertEqual(settings.launchRenderer(for: row, gameOverride: .wined3d, pin: pin.renderer), .wined3d)
+        XCTAssertEqual(settings.launchRenderer(for: row, requested: .dxmt, gameOverride: .wined3d, pin: pin.renderer), .dxmt)
+        XCTAssertEqual(settings.launchRenderer(for: row), .d3dmetal)
+    }
+
+    func testSavedModesWithoutALicencePromptFallBackToTheEnvironment() throws {
+        let b = bottle(renderer: .dxvk, explicit: true)
+        var notes: [String] = []
+        for eng in [try engine(accepted: false), try engine(ships: ["dxvk"], accepted: true)] {
+            let request = Renderer.d3dmetal.ifAvailable(in: eng, for: "One") { notes.append($0) }
+            XCTAssertNil(request)
+            XCTAssertEqual(try b.effectiveRenderer(requested: request, engine: eng).renderer, .dxvk)
+            XCTAssertThrowsError(try b.effectiveRenderer(requested: .d3dmetal, engine: eng))
+        }
+        let available = try engine(accepted: true)
+        XCTAssertEqual(Renderer.d3dmetal.ifAvailable(in: available, for: "One") { notes.append($0) }, .d3dmetal)
+        XCTAssertEqual(notes.count, 2)
+        XCTAssertTrue(notes.first?.contains("licence") == true)
+        XCTAssertTrue(notes.last?.contains("has no D3DMetal") == true)
+    }
+
+    func testGameRendererAndRendererStepAreRejectedBeforeAnyChanges() async throws {
+        let b = Bottle(url: root, settings: bottle(renderer: .dxmt).settings)
+        var runner = RecipeRunner(engine: try engine(accepted: true), bottle: b)
+        let recipe = Recipe(id: "one", kind: .game, title: "One", gameRenderer: .d3dmetal,
+                            steps: [.environment(name: "FLAG", value: "1"), .renderer(.dxvk)])
+        do {
+            _ = try await runner.apply(recipe)
+            XCTFail("Expected a conflicting renderer step to fail")
+        } catch HighballError.invalid(let message) {
+            XCTAssertTrue(message.contains("gameRenderer"))
+        }
+        XCTAssertEqual(runner.bottle.settings.renderer, .dxmt)
+        XCTAssertTrue(runner.bottle.settings.gameRenderers.isEmpty)
+        XCTAssertTrue(runner.bottle.settings.gameEnvironment.isEmpty)
+        XCTAssertTrue(runner.bottle.settings.recipes.isEmpty)
+    }
+
+    func testGameRendererSurvivesReloadAndOnlyChangesThatGamesLaunch() async throws {
+        let eng = try engine(accepted: true)
+        let bottle = Bottle(url: root, settings: bottle(renderer: .dxmt, explicit: true).settings)
+        let recipe = try JSONDecoder().decode(Recipe.self, from: Data("""
+        {"id":"one","title":"One","kind":"game","optIn":true,"gameRenderer":"d3dmetal","steps":[]}
+        """.utf8))
+        var row = try JSONDecoder().decode(GameDBEntry.self, from: Data("""
+        {"id":"one","title":"One","status":"community","renderer":"dxvk"}
+        """.utf8))
+        XCTAssertNil(bottle.settings.launchRenderer(for: row), "an unapplied optional fix has no effect")
+        var runner = RecipeRunner(engine: eng, bottle: bottle)
+        _ = try await runner.apply(recipe)
+        let saved = try Bottle.load(root)
+        XCTAssertEqual(saved.settings.renderer, .dxmt)
+        XCTAssertTrue(saved.settings.rendererExplicit)
+        let request = saved.settings.launchRenderer(for: row)
+        XCTAssertEqual(request, .d3dmetal)
+        XCTAssertEqual(Renderer.choose(requested: request, gameOverride: nil, row: row.renderer, environmentExplicit: true,
+                                       pin: .wined3d, environment: .dxmt), .d3dmetal)
+        XCTAssertEqual(saved.settings.launchRenderer(for: row, gameOverride: .dxvk), .dxvk)
+        XCTAssertEqual(saved.settings.launchRenderer(for: row, requested: .wined3d, gameOverride: .dxvk), .wined3d)
+        XCTAssertEqual(request?.availability(in: try engine(accepted: false)), .needsLicence("apple-gptk-license-2023-08-17"))
+        XCTAssertNil(saved.settings.launchRenderer(for: nil))
+        row.nativeVulkan = true
+        XCTAssertNil(saved.settings.launchRenderer(for: row))
+        row.nativeVulkan = false
+        row.id = "two"
+        let other = saved.settings.launchRenderer(for: row)
+        XCTAssertNil(other)
+        let game = try saved.environment(engine: eng, renderer: request)
+        let usual = try saved.environment(engine: eng, renderer: other)
+        XCTAssertNotNil(SteamRestart.reason(live: usual, wanted: game, wantedRenderer: "d3dmetal"))
+        XCTAssertNotNil(SteamRestart.reason(live: game, wanted: usual, wantedRenderer: "dxmt"))
+        XCTAssertNil(SteamRestart.reason(live: game, wanted: game, wantedRenderer: "d3dmetal"))
+    }
+
+    func testReapplyingChangesOrClearsOnlyThisGamesRenderer() async throws {
+        let old = try JSONDecoder().decode(BottleSettings.self, from: Data(#"{"name":"t","engineID":"e"}"#.utf8))
+        XCTAssertTrue(old.gameRenderers.isEmpty)
+        var runner = RecipeRunner(engine: try engine(accepted: true), bottle: Bottle(url: root, settings: old))
+        var recipe = Recipe(id: "one", kind: .game, title: "One", gameRenderer: .dxvk, steps: [])
+        runner.bottle.settings.gameRenderers["two"] = .wined3d
+        _ = try await runner.apply(recipe)
+        recipe.gameRenderer = .d3dmetal
+        _ = try await runner.apply(recipe)
+        XCTAssertEqual(runner.bottle.settings.gameRenderers, ["one": .d3dmetal, "two": .wined3d])
+        recipe.gameRenderer = nil
+        _ = try await runner.apply(recipe)
+        let settings = try Bottle.load(root).settings
+        XCTAssertEqual(settings.gameRenderers, ["two": .wined3d])
+        XCTAssertEqual(settings.renderer, .dxmt)
+        XCTAssertFalse(settings.rendererExplicit)
+        recipe.steps = [.renderer(.dxvk)]
+        _ = try await runner.apply(recipe)
+        XCTAssertEqual(runner.bottle.settings.renderer, .dxvk, "existing renderer steps still set the bottle mode")
+    }
+
+    func testPreviewRouteCanSetAGameModeWithoutClaimingTheBottleDefault() async throws {
+        var recipe = try JSONDecoder().decode(Recipe.self, from: Data("""
+        {"id":"one","title":"One","kind":"game","renderer":"dxvk","steps":[],
+         "previewRoute":{"engine":"arm64-b-r1","gameRenderer":"wined3d","steps":[]}}
+        """.utf8))
+        var runner = RecipeRunner(engine: try engine(accepted: true), bottle: Bottle(url: root, settings: bottle(renderer: .dxmt).settings))
+        _ = try await runner.apply(recipe.routed(onEngine: "arm64-b-r2"))
+        XCTAssertEqual(runner.bottle.settings.gameRenderers["one"], .wined3d)
+        XCTAssertEqual(runner.bottle.settings.renderer, .dxmt)
+        XCTAssertFalse(runner.bottle.settings.rendererExplicit)
+        recipe.gameRenderer = .d3dmetal
+        recipe.previewRoute?.gameRenderer = nil
+        recipe.previewRoute?.renderer = .dxvk
+        XCTAssertNil(recipe.route?.gameRenderer, "a route naming its own bottle mode replaces the base game's request")
+    }
+
+    func testInvalidOrFailedRecipeDoesNotSetAGameMode() async throws {
+        var runner = RecipeRunner(engine: try engine(accepted: true), bottle: Bottle(url: root, settings: bottle(renderer: .dxmt).settings))
+        for kind in [Recipe.Kind.launcher, .tweak, .game] {
+            let steps: [Recipe.Step] = kind == .game ? [.copy(from: "missing", to: "unused", asNative: false)] : []
+            let recipe = Recipe(id: "one", kind: kind, title: "One", gameRenderer: .d3dmetal, steps: steps)
+            do {
+                _ = try await runner.apply(recipe)
+                XCTFail("Should reject a non-game recipe or fail the missing copy")
+            } catch {
+                XCTAssertTrue(runner.bottle.settings.gameRenderers.isEmpty)
+                XCTAssertTrue(runner.bottle.settings.recipes.isEmpty)
+            }
+        }
+    }
+
     func testRecipeDoesNotSetAModeTheEngineCannotRun() {
         let settings = BottleSettings(name: "t", engineID: "e")
         XCTAssertEqual(RecipeRunner.rendererToApply(recipeRenderer: .d3dmetal, settings: settings, available: true), .d3dmetal)

@@ -74,6 +74,18 @@ final class GamePageCopyTests: EnglishCopyTestCase {
         XCTAssertFalse(plain.isOptIn, "absent means Play applies it, as every recipe before")
     }
 
+    func testGameFixModeIsDistinctFromThePlayersChoice() throws {
+        let e = try entry(#"{"id":"x","title":"X","status":"community","renderer":"dxvk"}"#)
+        let plan = GamePageCopy.willDo(e, recipe: nil, applied: true, bottleRenderer: .dxmt, explicit: true, recipeRenderer: .d3dmetal)
+        XCTAssertEqual(plan.first?.text, "This game's fix uses Apple's DirectX 12 support. The environment stays on DXMT (DirectX 11 on Metal)")
+        let manual = GamePageCopy.willDo(e, recipe: nil, applied: true, bottleRenderer: .dxmt,
+                                         gameOverride: .dxvk, recipeRenderer: .d3dmetal)
+        XCTAssertTrue(manual.first?.text.contains("set by you") == true)
+        let ask = GamePageCopy.d3dMetalAsk(title: "X", entry: e, recipeRenderer: .d3dmetal)
+        XCTAssertTrue(ask.contains("The fix for X requests D3DMetal for this game only."))
+        XCTAssertFalse(ask.contains("environment"))
+    }
+
     func testWillDoListsRendererArgsAndRecipeSteps() throws {
         let e = try entry(#"{"id":"x","title":"X","steam_appid":1,"status":"verified-local","renderer":"dxmt","launchArgs":["-windowed"]}"#)
         let recipe = Recipe(id: "x", kind: .game, title: "X fix", steps: [
