@@ -156,10 +156,11 @@ private struct EngineChoiceRow: View {
 
 struct EnvironmentEnginePicker: View {
     @Environment(AppState.self) private var state
+    @Environment(\.dismiss) private var dismiss
     let engineID: String
     let bottleName: String
     @AppStorage(EngineStore.showOlderRevisionsKey) private var showOlderRevisions = false
-    @State private var pendingEngine: EngineChoice?
+    @State private var newEnvironmentEngine: EngineChoice?
 
     var body: some View {
         let choices = state.engineChoices(currentID: engineID, allRevisions: showOlderRevisions)
@@ -169,7 +170,14 @@ struct EnvironmentEnginePicker: View {
             set: { id in
                 guard !state.busy, id != engineID,
                       let choice = choices.first(where: { $0.id == id }), choice.selectable else { return }
-                pendingEngine = choice
+                if choice.requiresNewEnvironment {
+                    newEnvironmentEngine = choice
+                } else {
+                    // The main window hosts the switch review, progress and any error.
+                    dismiss()
+                    MainWindow.ensureOpen()
+                    state.engineTransition = .init(bottleName: bottleName, targetID: choice.id)
+                }
             }
         )) {
             ForEach(choices) { choice in
@@ -180,13 +188,9 @@ struct EnvironmentEnginePicker: View {
         }
         .pickerStyle(.menu)
         .disabled(state.busy)
-        .sheet(item: $pendingEngine) { choice in
-            if choice.requiresNewEnvironment {
-                CreateBottleSheet(engineID: choice.id, suggestedName: state.availableEnvironmentName(bottleName + " - " + choice.displayName),
-                                  sourceEnvironment: bottleName)
-            } else {
-                EngineTransitionSheet(transition: .init(bottleName: bottleName, targetID: choice.id))
-            }
+        .sheet(item: $newEnvironmentEngine) { choice in
+            CreateBottleSheet(engineID: choice.id, suggestedName: state.availableEnvironmentName(bottleName + " - " + choice.displayName),
+                              sourceEnvironment: bottleName)
         }
 
         Toggle(L("Show older engine revisions"), isOn: $showOlderRevisions)

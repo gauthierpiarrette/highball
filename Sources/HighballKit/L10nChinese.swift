@@ -871,7 +871,6 @@ extension L10n {
         "Its Windows drive and everything installed in it are removed. Keep saves first puts a copy of its saves folders in Highball's save-backups folder.": "其 Windows 驱动器及其中所有已安装内容都会被移除。“保留存档”会先将存档文件夹复制到 Highball 的 save-backups 文件夹。",
         "Its last run asked Windows for a fullscreen size this Mac did not switch to. That is what leaves a game small in a corner, or with the mouse landing away from what it draws. Highball can have Wine report the change as done and scale the game to the screen instead. This game only; undo it under Game settings on its page.": "上次运行时，游戏请求的 Windows 全屏尺寸未被此 Mac 实际切换，可能导致画面缩在角落或鼠标位置与画面不符。Highball 可以让 Wine 将切换报告为已完成，并将游戏缩放至屏幕大小。仅对该游戏生效；可在其页面的“游戏设置”中撤销。",
         "Engines no environment uses": "没有环境使用的引擎",
-        "The engine is the Wine build and graphics layers Highball runs games with. Choose it when creating an environment, or under Advanced in that environment’s settings. An update never moves an environment to a different Wine build on its own.": "引擎是 Highball 运行游戏所使用的 Wine 构建版本及图形层。你可以在创建环境时选择引擎，也可以在该环境的“高级”设置中更换。更新不会自行将环境迁移到不同的 Wine 构建版本。",
         "Beta": "测试版",
         "Changing the engine affects every program in this environment. You’ll review the switch before anything changes.": "更换引擎会影响此环境中的所有程序。任何更改开始前，你都可以查看并确认切换。",
         "Choose an engine": "选择引擎",

@@ -855,7 +855,6 @@ extension L10n {
         "Remove %@?": "Supprimer %@ ?",
         "Remove": "Supprimer",
         "Engines no environment uses": "Moteurs qu'aucun environnement n'utilise",
-        "The engine is the Wine build and graphics layers Highball runs games with. Choose it when creating an environment, or under Advanced in that environment’s settings. An update never moves an environment to a different Wine build on its own.": "Le moteur comprend la version de Wine et les couches graphiques utilisées par Highball. Choisissez-le à la création d’un environnement ou dans les réglages avancés de cet environnement. Une mise à jour ne fait jamais passer automatiquement un environnement à une autre version de Wine.",
         "Beta": "Bêta",
         "Changing the engine affects every program in this environment. You’ll review the switch before anything changes.": "Changer de moteur affecte tous les programmes de cet environnement. Vous pourrez vérifier le changement avant de le lancer.",
         "Choose an engine": "Choisir un moteur",
