@@ -71,7 +71,8 @@ public struct LogFilter {
 
     // In a shared log the line above the count can belong to the other pipe.
     private var repeatSummary: String {
-        let source = sharedLog ? last?.debugDescription : nil
+        // Keep Wine's single or doubled backslashes so BugReport can redact Windows paths.
+        let source = sharedLog ? last?.debugDescription.replacingOccurrences(of: "\\\\", with: "\\") : nil
         return "# \(source ?? "the line above") repeated \(repeats) more times"
     }
 

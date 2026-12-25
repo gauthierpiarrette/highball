@@ -49,7 +49,8 @@ final class LogFilterTests: XCTestCase {
         let client = try WineRunner.appendHandle(for: log)
         defer { try? server.close(); try? client.close() }
         let pipe = Pipe()
-        let warning = "msync: warn: node memory pool exhausted"
+        let warning = #"err: L"Z:\\Users\\player\\x.dll" missing from C:\users\player"#
+        let quoted = #""err: L\"Z:\\Users\\player\\x.dll\" missing from C:\users\player""#
         try pipe.fileHandleForWriting.write(contentsOf: Data(String(repeating: warning + "\n", count: 4).utf8))
         try pipe.fileHandleForWriting.close()
         var filter = LogFilter(progressEvery: 2)
@@ -57,8 +58,8 @@ final class LogFilterTests: XCTestCase {
             if line.hasSuffix("so far") { try? client.write(contentsOf: Data("Steam is running\n".utf8)) }
         })
         let lines = try String(contentsOf: log, encoding: .utf8).components(separatedBy: "\n")
-        XCTAssertEqual(lines, [warning, "# \"\(warning)\" repeated 2 more times so far",
-                               "Steam is running", "# \"\(warning)\" repeated 3 more times", ""])
+        XCTAssertEqual(lines, [warning, "# \(quoted) repeated 2 more times so far",
+                               "Steam is running", "# \(quoted) repeated 3 more times", ""])
     }
 
     func testServerAndClientCountTheSameLogTowardsTheCap() throws {
