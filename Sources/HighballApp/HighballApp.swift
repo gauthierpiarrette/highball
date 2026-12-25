@@ -885,11 +885,15 @@ struct CreateBottleSheet: View {
             GroupBox(L("Engine")) {
                 VStack(alignment: .leading, spacing: 10) {
                     EngineSummary(choice: selected, isDefault: id == state.defaultEngine?.id)
-                    if choices.contains(where: { $0.id != id && $0.selectable }) {
-                        Button(L("Change…")) { showChooser = true }
-                    } else {
-                        Text(L("No other engines are available for this Mac.")).font(.caption).foregroundStyle(.secondary)
-                        Button(L("Choose an engine…")) { showChooser = true }
+                    // With no engine installed there is nothing to change from, and the chooser
+                    // needs a starting selection: setup in the main window installs the first one.
+                    if id != nil {
+                        if choices.contains(where: { $0.id != id && $0.selectable }) {
+                            Button(L("Change…")) { showChooser = true }
+                        } else {
+                            Text(L("No other engines are available for this Mac.")).font(.caption).foregroundStyle(.secondary)
+                            Button(L("Choose an engine…")) { showChooser = true }
+                        }
                     }
                     if selected?.installed == false, selected?.missing == false {
                         Text(L("Downloads before setup")).font(.caption).foregroundStyle(.secondary)

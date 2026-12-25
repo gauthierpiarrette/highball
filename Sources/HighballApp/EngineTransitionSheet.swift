@@ -13,6 +13,9 @@ struct EngineTransitionSheet: View {
     /// The steps as they were when Switch was pressed: afterwards the environment is on the new
     /// engine and the engine is installed, so a fresh plan would drop the steps that just ran.
     @State private var frozen: EngineSwitchPlan?
+    /// The engine the environment had when Switch was pressed. Once the move saves, the bottle
+    /// reads the new engine, and the line below would name it twice.
+    @State private var fromID: String?
 
     private var bottle: Bottle? { state.bottles.first { $0.name == transition.bottleName } }
     private var target: EngineManifest? {
@@ -35,7 +38,7 @@ struct EngineTransitionSheet: View {
                 Text(String(format: L("Switch '%@' to %@"), transition.bottleName, targetName))
                     .font(.title2.bold())
                 Text(verbatim: transition.targetID).font(.caption.monospaced()).foregroundStyle(.tertiary)
-                if let currentID = bottle?.settings.engineID {
+                if let currentID = fromID ?? bottle?.settings.engineID {
                     Text(String(format: L("From %@ to %@"), currentID, transition.targetID))
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
@@ -75,6 +78,7 @@ struct EngineTransitionSheet: View {
                     Button(L("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
                     Button(L("Switch")) {
                         frozen = livePlan
+                        fromID = bottle?.settings.engineID
                         started = true
                         state.startEngineTransition(transition)
                     }
@@ -96,6 +100,7 @@ struct EngineTransitionSheet: View {
             guard go, !started else { return }
             state.debugStartEngineTransition = false
             frozen = livePlan
+            fromID = bottle?.settings.engineID
             started = true
             state.startEngineTransition(transition)
         }
