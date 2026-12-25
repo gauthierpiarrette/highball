@@ -350,7 +350,9 @@ public enum BugReport {
     /// end is always MoltenVK warning spam, while the block naming the backend sits thousands of
     /// lines earlier (line 6547 of 8185 in the issue #21 logs).
     public static func digest(_ text: String) -> String {
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        // Redacted before anything is clipped: a line cut at 300 characters could otherwise end
+        // inside the account name, and a partial name matches neither form.
+        let lines = redactHome(text).split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         guard !lines.isEmpty else { return "" }
         var keep = Set<Int>()
         var note: [Int: String] = [:]
@@ -406,7 +408,7 @@ public enum BugReport {
             previous = i
         }
         collapse()
-        return redactHome(trim(out))
+        return trim(out)
     }
 
     /// Longest single line kept. Bounds the digest and, not incidentally, stops a very long opaque
@@ -441,11 +443,47 @@ public enum BugReport {
         return (head + ["… \(dropped) digest lines dropped …"] + tail.reversed()).joined(separator: "\n")
     }
 
-    /// Replaces the user's home directory with `~`. Wine command lines and DLL search paths are
-    /// absolute, so they carry the account name into a public issue for no diagnostic gain.
+    /// Replaces the user's home directory with `~`, and the account name with `~` in Windows-form
+    /// paths. Wine command lines and DLL search paths are absolute, so they carry the account name
+    /// into a public issue for no diagnostic gain. The home is also seen through Wine's Z: drive
+    /// (`Z:\Users\<name>\Library\…`, as the launch header prints HB_D3D12_REAL), with doubled
+    /// backslashes inside Wine's `L"…"` strings, and Wine names the Windows profile folder after
+    /// the account (`C:\users\<name>\AppData\…`). Only the Unix form was replaced, so a report put
+    /// a player's account name in a public issue (highball#978).
     static func redactHome(_ text: String) -> String {
-        let home = NSHomeDirectory()
-        return home.count > 1 ? text.replacingOccurrences(of: home, with: "~") : text
+        redactHome(text, home: NSHomeDirectory(), userName: NSUserName())
+    }
+
+    /// `redactHome` with the home and the account name given, for tests. The name is replaced only
+    /// as a whole path segment right after a `Users` segment, never as plain text: another report
+    /// came from an account named "or", and a text replace would have eaten every "or" and "for"
+    /// in the log. Only the name becomes `~`, so the rest of the path still reads
+    /// (`Z:\Users\~\Library\…`).
+    static func redactHome(_ text: String, home: String, userName: String) -> String {
+        var out = home.count > 1 ? text.replacingOccurrences(of: home, with: "~") : text
+        let names = accountNames(home: home, userName: userName)
+        guard !names.isEmpty else { return out }
+        // One or two backslashes, after any drive letter or none, "Users", the same separator
+        // again, then the name. No letter, digit, dot, underscore or hyphen may follow the name,
+        // so Users\or never matches inside Users\oracle or Users\or.old.
+        let alternatives = names.sorted { $0.count > $1.count }.map(NSRegularExpression.escapedPattern(for:))
+        let pattern = #"((\\{1,2})users\2)(?:"# + alternatives.joined(separator: "|") + #")(?![\p{L}\p{N}._-])"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return out }
+        out = regex.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "$1~")
+        return out
+    }
+
+    /// The account's name as Windows paths carry it: the home folder's own name, and the login
+    /// name when it differs. Empty when neither names anything.
+    static func accountNames(home: String, userName: String) -> [String] {
+        var names: [String] = []
+        for candidate in [(home as NSString).lastPathComponent, userName] {
+            let name = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty, !name.contains("/"), name != "~",
+                  !names.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) else { continue }
+            names.append(name)
+        }
+        return names
     }
 
     /// An error line stripped of what varies between otherwise identical occurrences: Wine's
