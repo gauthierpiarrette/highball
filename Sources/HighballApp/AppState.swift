@@ -5691,7 +5691,7 @@ final class AppState {
             guard let appID = item.steamAppID,
                   let root = (bottles.first { $0.name == item.bottleName } ?? defaultBottle).flatMap(SteamLibrary.steamRoot(of:)) else { return nil }
             estimate = await Task.detached { () -> DownloadEstimate? in
-                guard let app = (try? SteamAppInfo.read(root.appending(path: "appcache/appinfo.vdf"), only: [appID]))?[appID] else { return nil }
+                guard let app = (try? SteamAppInfo.read(steamRoot: root, only: [appID]))?[appID] else { return nil }
                 return SteamDownloadSize.estimate(appID: appID, app: app, packages: SteamPackageInfo.read(steamRoot: root), mac: mac)
             }.value
         default:

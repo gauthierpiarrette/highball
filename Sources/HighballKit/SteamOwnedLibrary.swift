@@ -36,7 +36,8 @@ public struct OwnedSteamGame: Sendable, Hashable {
 /// - `appcache/librarycache/<appid>/` holds each library app's artwork. The client writes one
 ///   folder per app once it has loaded the library, so the folder names are the owned appids
 ///   (games, DLC, tools and soundtracks alike).
-/// - `appcache/appinfo.vdf` is Steam's binary app database; its `common.type` keeps the games and
+/// - Steam's binary app database (`appcache/appinfo/`, or `appcache/appinfo.vdf` before the client
+///   of December 2026, see SteamAppInfo) gives each app's `common.type`, which keeps the games and
 ///   the demos, as Steam's own library does. Without demos, one installed on a drive that was then
 ///   unplugged dropped out of the library while games on the same drive stayed (highball#432).
 ///
@@ -47,13 +48,16 @@ public enum SteamOwnedLibrary {
         return games(steamRoot: root)
     }
 
-    /// Cheap change check for a running client: the library fills in after sign-in, and
-    /// appinfo.vdf is rewritten as Steam learns about apps. Folder count plus the file's date.
+    /// Cheap change check for a running client: the library fills in after sign-in, and the app
+    /// database is rewritten as Steam learns about apps. Folder count plus the newest date among
+    /// appinfo.vdf and the shards that replaced it (highball#951: with the file gone the date
+    /// stayed 0 and a new purchase never showed).
     public static func signature(steamRoot: URL) -> String {
         let fm = FileManager.default
         let count = (try? fm.contentsOfDirectory(atPath: steamRoot.appending(path: "appcache/librarycache").path))?.count ?? 0
-        let date = (try? fm.attributesOfItem(atPath: steamRoot.appending(path: "appcache/appinfo.vdf").path)[.modificationDate] as? Date)?
-            .timeIntervalSince1970 ?? 0
+        let files = [steamRoot.appending(path: "appcache/appinfo.vdf")] + SteamAppInfo.shardFiles(steamRoot: steamRoot)
+        let date = files.compactMap { (try? fm.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date)?.timeIntervalSince1970 }
+            .max() ?? 0
         return "\(count)|\(date)"
     }
 
@@ -71,7 +75,7 @@ public enum SteamOwnedLibrary {
         let cache = steamRoot.appending(path: "appcache/librarycache")
         let owned = Set(((try? FileManager.default.contentsOfDirectory(atPath: cache.path)) ?? []).compactMap(Int.init))
         guard !owned.isEmpty,
-              let apps = try? SteamAppInfo.read(steamRoot.appending(path: "appcache/appinfo.vdf"), only: owned) else { return [] }
+              let apps = try? SteamAppInfo.read(steamRoot: steamRoot, only: owned) else { return [] }
         // A demo of a game the account owns is left out: the game stands for it (highball#432,
         // Fireside Feelings and its demo both listed).
         let ownedGames = Set(owned.filter { apps[$0]?.type?.lowercased() == "game" })
@@ -111,14 +115,23 @@ extension SteamOwnedLibrary {
     }
 }
 
-/// Reader for Steam's binary app database, `appcache/appinfo.vdf` (formats 28 and 29). Only the
-/// fields the library needs are kept.
+/// Reader for Steam's binary app database: `appcache/appinfo.vdf` (formats 28 and 29), and since
+/// the client of December 2026 the 256 shards `appcache/appinfo/appinfo_00.vdf` to `_ff.vdf`
+/// that replace it (format 0x2A, the Windows client from package 1797451042 and Steam for Mac
+/// alike, highball#951). Only the fields the library needs are kept.
 ///
-/// Layout: magic, universe, (v29) the offset of a key-string table at the end of the file, then
-/// per app: appid, size, info state, last updated, PICS token, text SHA-1, change number,
+/// appinfo.vdf: magic, universe, (v29) the offset of a key-string table at the end of the file,
+/// then per app: appid, size, info state, last updated, PICS token, text SHA-1, change number,
 /// binary SHA-1, and a binary KeyValues tree whose root is `appinfo`. Type bytes: 0x00 object,
 /// 0x01 string, 0x02 int32, 0x03 float, 0x07 uint64, 0x0A int64, 0x08 end of object. In v29
 /// keys are int32 indexes into the string table; in v28 they're inline C strings.
+///
+/// A shard: a 44-byte header (magic, universe, the shard's number, the shard count, the app
+/// count, the index's size, the key-string table's count and size, the data's size, 8 more
+/// bytes), an index row per app (appid, offset into the data, size, then info state, change
+/// number, last updated, PICS token and hashes), the key strings, then the data: per app its
+/// binary SHA-1 and its KeyValues tree, keys as indexes into the shard's strings as in v29.
+/// Read from Steam for Mac's shards on 2026-12-22 (270 apps, every entry ending where its row says).
 public enum SteamAppInfo {
     public struct App: Sendable, Equatable {
         public var name: String?
@@ -155,19 +168,50 @@ public enum SteamAppInfo {
 
     public struct ParseError: Error, CustomStringConvertible {
         public let message: String
-        public var description: String { "appinfo.vdf: \(message)" }
+        public var description: String { "Steam app database: \(message)" }
     }
 
     static let magic28: UInt32 = 0x0756_4428
     static let magic29: UInt32 = 0x0756_4429
+    static let magicShard: UInt32 = 0x0756_442A
 
     public static func read(_ url: URL, only wanted: Set<Int>? = nil) throws -> [Int: App] {
         try parse(Data(contentsOf: url, options: .mappedIfSafe), only: wanted)
     }
 
+    /// The app database of a Steam folder, sharded or not. The shards win over an appinfo.vdf an
+    /// older client left beside them. A shard that doesn't read (Steam writing it right then) is
+    /// skipped, the next library check reads it again; the error is thrown only when none reads.
+    public static func read(steamRoot: URL, only wanted: Set<Int>? = nil) throws -> [Int: App] {
+        let shards = shardFiles(steamRoot: steamRoot)
+        guard !shards.isEmpty else { return try read(steamRoot.appending(path: "appcache/appinfo.vdf"), only: wanted) }
+        var apps: [Int: App] = [:]
+        var firstError: Error?
+        var readAny = false
+        for shard in shards {
+            do {
+                apps.merge(try read(shard, only: wanted)) { _, new in new }
+                readAny = true
+            } catch {
+                if firstError == nil { firstError = error }
+            }
+        }
+        if !readAny, let firstError { throw firstError }
+        return apps
+    }
+
+    /// `appcache/appinfo/appinfo_<hex>.vdf`, in name order.
+    static func shardFiles(steamRoot: URL) -> [URL] {
+        let folder = steamRoot.appending(path: "appcache/appinfo")
+        return ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.lastPathComponent.hasPrefix("appinfo_") && $0.pathExtension == "vdf" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
     static func parse(_ data: Data, only wanted: Set<Int>? = nil) throws -> [Int: App] {
         var r = Reader(bytes: [UInt8](data))
         let magic = try r.u32()
+        if magic == magicShard { return try parseShard(r, only: wanted) }
         guard magic == magic28 || magic == magic29 else { throw ParseError(message: String(format: "unknown magic %08x", magic)) }
         _ = try r.u32()   // universe
         var strings: [String]?
@@ -184,7 +228,41 @@ public enum SteamAppInfo {
             defer { r.offset = end }
             if let wanted, !wanted.contains(appid) { continue }
             r.offset += 4 + 4 + 8 + 20 + 4 + 20
-            let root = try r.object(strings)
+            apps[appid] = app(try r.object(strings))
+        }
+        return apps
+    }
+
+    /// One shard, `r` just past its magic (see the type's notes for the layout).
+    static func parseShard(_ header: Reader, only wanted: Set<Int>?) throws -> [Int: App] {
+        var r = header
+        _ = try r.u32(); _ = try r.u32(); _ = try r.u32()   // universe, the shard's number, the shard count
+        let count = Int(try r.u32()), indexSize = Int(try r.u32())
+        let stringCount = Int(try r.u32()), stringSize = Int(try r.u32()), dataSize = Int(try r.u32())
+        _ = try r.take(8)
+        let indexStart = r.offset, stringStart = indexStart + indexSize, dataStart = stringStart + stringSize
+        guard dataStart + dataSize <= r.bytes.count else { throw ParseError(message: "shard shorter than its header says") }
+        guard count == 0 || (indexSize % count == 0 && indexSize / count >= 12) else {
+            throw ParseError(message: "index of \(indexSize) bytes for \(count) apps")
+        }
+        let stride = count == 0 ? 0 : indexSize / count
+        var t = Reader(bytes: r.bytes, offset: stringStart)
+        let strings = try (0..<stringCount).map { _ in try t.cString() }
+        guard t.offset <= dataStart else { throw ParseError(message: "key strings run into the data") }
+        var apps: [Int: App] = [:]
+        for i in 0..<count {
+            var row = Reader(bytes: r.bytes, offset: indexStart + i * stride)
+            let appid = Int(try row.u32()), offset = Int(try row.u32()), size = Int(try row.u32())
+            if let wanted, !wanted.contains(appid) { continue }
+            guard size >= 20, offset + size <= dataSize else { throw ParseError(message: "app \(appid) runs past the data") }
+            var d = Reader(bytes: r.bytes, offset: dataStart + offset + 20)   // past the binary SHA-1
+            apps[appid] = app(try d.object(strings))
+        }
+        return apps
+    }
+
+    /// The fields the library keeps, from one app's KeyValues tree.
+    static func app(_ root: [String: Node]) -> App {
             let info = root["appinfo"]?.object ?? root
             let common = info["common"]?.object
             let macArchs = (info["config"]?.object?["launch"]?.object ?? [:]).values
@@ -200,12 +278,10 @@ public enum SteamAppInfo {
                                  dlcAppID: Int(o["dlcappid"]?.string ?? "") ?? 0,
                                  size: Int64(manifest?["size"]?.string ?? "") ?? 0, download: Int64(manifest?["download"]?.string ?? "") ?? 0)
             }.sorted { $0.id < $1.id }
-            apps[appid] = App(name: common?["name"]?.string, type: common?["type"]?.string, oslist: common?["oslist"]?.string,
-                              osextended: common?["osextended"]?.string, macLaunchArchs: macArchs, depots: depots,
-                              steamCloudQuota: Int64(info["ufs"]?.object?["quota"]?.string ?? "") ?? 0,
-                              parent: Int(common?["parent"]?.string ?? ""))
-        }
-        return apps
+            return App(name: common?["name"]?.string, type: common?["type"]?.string, oslist: common?["oslist"]?.string,
+                       osextended: common?["osextended"]?.string, macLaunchArchs: macArchs, depots: depots,
+                       steamCloudQuota: Int64(info["ufs"]?.object?["quota"]?.string ?? "") ?? 0,
+                       parent: Int(common?["parent"]?.string ?? ""))
     }
 
     enum Node {
