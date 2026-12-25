@@ -43,8 +43,20 @@ fi
 # a finished present read its swapchain after letting go of the image. lenient-interfaces is inert unless
 # HB_MVK_LENIENT_INTERFACES=1: then a vertex attribute the pipeline does not describe gets a placeholder, and a
 # color attachment whose float or integer kind differs from the fragment output takes the output's kind. Both
-# apply on bare 1.4.2 too. The Wine 11 set, in order: shadow-import linear-fallback shadow-readback
-# device-memory-cap cache-drawid-present lenient-interfaces. The .github/workflows/build-moltenvk.yml job runs
+# apply on bare 1.4.2 too.
+# idtech-features (2026-12-25, highball#666) goes after lenient-interfaces and applies on bare 1.4.2 too. It is inert
+# unless HB_MVK_IDTECH_FEATURES=1, and an empty or any other value changes nothing. With it, MoltenVK reports
+# subgroup operations in the vertex, geometry and tessellation evaluation stages and the geometryShader,
+# depthBounds, wideLines and shaderCullDistance features on any GPU, with the line width range of 1 to 8 that
+# follows from wideLines. Reports in KhronosGroup/MoltenVK#2830 say DOOM Eternal checks for all of them. voiatile's
+# MoltenVK 1.4.3 reported the same and also set an AMD vendor ID inside MoltenVK, and with it the game reached its
+# menu and over an hour of play (github.com/voiatile/doom-eternal-moltenvk). Highball sets the vendor ID in Wine
+# instead (highball-engine patches/0058, HB_VK_VENDOR_ID), so MoltenVK keeps its Apple paths and the setup is not
+# the same as that run. MoltenVK does not implement most of this. A pipeline's geometry shader is left out, the
+# depth bounds test does nothing unless the GPU already has it, lines stay one pixel wide, and a shader that
+# writes cull distances may fail to compile, so the variable is for games that only check for these.
+# The Wine 11 set, in order: shadow-import linear-fallback shadow-readback device-memory-cap cache-drawid-present
+# lenient-interfaces idtech-features. The .github/workflows/build-moltenvk.yml job runs
 # this script with that set.
 read -r -a PATCH_NAMES <<< "${MVK_PATCHES:-shadow-import linear-fallback}"
 for NAME_ in "${PATCH_NAMES[@]}"; do

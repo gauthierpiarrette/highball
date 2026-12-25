@@ -1,0 +1,72 @@
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+index 4bbc2e5..0ece717 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+@@ -1444,12 +1444,50 @@ void MVKPhysicalDevice::populateDeviceIDProperties(VkPhysicalDeviceVulkan11Prope
+ 	pVk11Props->deviceLUIDValid = VK_TRUE;
+ }
+ 
++// HIGHBALL idtech-features: reports in KhronosGroup/MoltenVK#2830 say DOOM Eternal wants subgroup operations in
++// the vertex, geometry and tessellation evaluation stages and the geometryShader, depthBounds, wideLines and
++// shaderCullDistance features. MoltenVK never reports those stages, geometryShader or shaderCullDistance, and
++// reports depthBounds only on Apple10 GPUs and wideLines only with the private API. There the game stops with
++// "Could not find support for required subgroup stages", then with VK_ERROR_FEATURE_NOT_PRESENT from
++// vkCreateDevice(). On Highball it stops earlier, at its GPU vendor check (highball#666), which a Wine patch
++// handles. With HB_MVK_IDTECH_FEATURES=1, MoltenVK reports those three stages in subgroupSupportedStages and those
++// four features as supported on any GPU, so the checks pass and vkCreateDevice() lets the game enable them. This
++// claims more than MoltenVK implements. MoltenVK has no geometry stage and leaves a pipeline's geometry shader
++// out, the depth bounds test does nothing unless the GPU already has it, lines stay one pixel wide without the
++// private API, and Metal has no cull distance, so a shader that writes one may fail to compile. A vertex shader
++// in a pipeline without tessellation that uses its subgroup size or invocation ID, directly or through some
++// ballot operations, fails to convert or to compile, and so does a tessellation evaluation shader that uses its
++// invocation ID. The line width range MoltenVK derives from wideLines follows (1 to 8), and the geometry and cull
++// distance limits stay at zero. It is for games that only check for these, so it stays off unless a game's
++// recipe sets the variable. Unset, empty or any other value changes nothing. voiatile's DOOM Eternal patch in
++// that issue reports the same stages and features and also sets an AMD vendor ID inside MoltenVK, which this
++// patch leaves alone.
++static bool mvkHighballIdtechFeatures() {
++	static const bool enabled = [] {
++		const char* val = getenv("HB_MVK_IDTECH_FEATURES");
++		bool on = val && val[0] == '1' && val[1] == '\0';
++		if (on) {
++			MVKBaseObject::reportMessage(nullptr, MVK_CONFIG_LOG_LEVEL_WARNING,
++										 "HIGHBALL idtech-features: subgroup operations in the vertex, geometry and tessellation evaluation stages and the geometryShader, depthBounds, wideLines and shaderCullDistance features are reported whether or not MoltenVK supports them (HB_MVK_IDTECH_FEATURES=1).");
++		}
++		return on;
++	}();
++	return enabled;
++}
++
+ void MVKPhysicalDevice::populateSubgroupProperties(VkPhysicalDeviceVulkan11Properties* pVk11Props) {
+ 	pVk11Props->subgroupSize = _metalFeatures.maxSubgroupSize;
+ 	pVk11Props->subgroupSupportedStages = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+ 	if (_features.tessellationShader) {
+ 		pVk11Props->subgroupSupportedStages |= VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT;
+ 	}
++	// HIGHBALL idtech-features: claimed, mostly not implemented (see mvkHighballIdtechFeatures()). Both
++	// VkPhysicalDeviceVulkan11Properties and VkPhysicalDeviceSubgroupProperties are filled from here.
++	if (mvkHighballIdtechFeatures()) {
++		pVk11Props->subgroupSupportedStages |= (VK_SHADER_STAGE_VERTEX_BIT |
++												VK_SHADER_STAGE_GEOMETRY_BIT |
++												VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT);
++	}
+ 	pVk11Props->subgroupSupportedOperations = VK_SUBGROUP_FEATURE_BASIC_BIT;
+ 	if (_metalFeatures.simdPermute || _metalFeatures.quadPermute) {
+ 		pVk11Props->subgroupSupportedOperations |= (VK_SUBGROUP_FEATURE_VOTE_BIT |
+@@ -2827,6 +2865,16 @@ void MVKPhysicalDevice::initFeatures() {
+ 		_features.shaderInt64 = true;
+     }
+ 
++	// HIGHBALL idtech-features: claimed, mostly not implemented (see mvkHighballIdtechFeatures()).
++	// vkGetPhysicalDeviceFeatures(), VkPhysicalDeviceFeatures2 and the check in vkCreateDevice() all read
++	// _features, and initLimits() runs after this.
++	if (mvkHighballIdtechFeatures()) {
++		_features.geometryShader = true;
++		_features.depthBounds = true;
++		_features.wideLines = true;
++		_features.shaderCullDistance = true;
++	}
++
+ 	// Additional non-extension Vulkan 1.2 features.
+ 	mvkClear(&_vulkan12NoExtFeatures);		// Start with everything cleared
+ 	_vulkan12NoExtFeatures.samplerMirrorClampToEdge = _metalFeatures.samplerMirrorClampToEdge;
