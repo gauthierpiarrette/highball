@@ -782,7 +782,7 @@ struct Epic: AsyncParsableCommand {
             let info = try store.launchInfo(app, offline: offline)
             let runner = WineRunner(engine: eng, bottle: b)
             let renderer = self.renderer ?? recipeMode(in: b.settings, engine: eng, itemID: "epic:\(app)",
-                                                       entry: cliGameDB().byEpicAppName[app])
+                                                       entry: store.databaseEntry(forApp: app, in: cliGameDB()))
             let result = try await runner.start(info.executable, arguments: info.arguments,
                                                 renderer: renderer, extraEnvironment: info.environment,
                                                 workingDirectory: info.workingDirectory)

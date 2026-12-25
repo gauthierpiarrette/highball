@@ -96,4 +96,27 @@ final class EpicStoreTests: XCTestCase {
                        "That environment already has a folder of that name in drive_c/Games. Remove or rename it, then try again.")
         XCTAssertEqual(EpicStore.moveFailure("Moving failed with unknown error PermissionError()."), "Moving failed with unknown error PermissionError().")
     }
+
+    /// `highball epic launch` finds the game's row as its library tile does: by app name, then by
+    /// the title the app last saw for it, so a row that names no Epic app still brings its fix's mode.
+    func testALaunchByAppNameFindsTheRowTheTileMatches() throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: "hb-epicrow-\(UUID().uuidString)")
+        let rows = home.appending(path: "rows")
+        try FileManager.default.createDirectory(at: rows, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        for (id, extra) in [("by-name", #","epic_app_name":"Named""#), ("by-title", "")] {
+            try Data(#"{"id":"\#(id)","title":"Game \#(id)","status":"community"\#(extra)}"#.utf8)
+                .write(to: rows.appending(path: "\(id).json"))
+        }
+        let db = GameDB(directories: [rows])
+        let store = EpicStore(paths: HighballPaths(home: home))
+        XCTAssertEqual(store.databaseEntry(forApp: "Named", in: db)?.id, "by-name")
+        XCTAssertNil(store.databaseEntry(forApp: "a1b2c3", in: db), "no title on record yet: the app name alone")
+        let cache: [String: Any] = ["epicOwned": [["appName": "a1b2c3", "title": "Game By Title"],
+                                                  ["appName": "Named", "title": "Game by-title"]]]
+        try JSONSerialization.data(withJSONObject: cache).write(to: home.appending(path: "library-cache.json"))
+        XCTAssertEqual(store.databaseEntry(forApp: "a1b2c3", in: db)?.id, "by-title")
+        XCTAssertEqual(store.databaseEntry(forApp: "Named", in: db)?.id, "by-name", "the app name comes before the title")
+        XCTAssertNil(store.databaseEntry(forApp: "other", in: db))
+    }
 }
