@@ -107,20 +107,20 @@ final class BundledEngineTests: XCTestCase {
         }
         XCTAssertEqual(try one("x64-crossover26.3-r20").components["wine"]?.sha256, try one("x64-crossover26.3-r21").components["wine"]?.sha256,
                        "one Wine build behind both, downloaded once")
-        // Every older plain Wine 11 pin is offered the newest plain revision on macOS 27 (r35 since
-        // the D3DMetal 4 line moved to r34, below), never a D3DMetal 4 one.
+        // Every older plain Wine 11 pin is offered the newest plain revision on macOS 27 (r37 since
+        // the D3DMetal 4 line moved to r36, below), never a D3DMetal 4 one.
         for pin in ["x64-crossover26.3-r5", "x64-crossover26.3-r7", "x64-crossover26.3-r8", "x64-crossover26.3-r9", "x64-crossover26.3-r15", "x64-crossover26.3-r19",
                     "x64-crossover26.3-r21", "x64-crossover26.3-r23", "x64-crossover26.3-r25", "x64-crossover26.3-r27",
-                    "x64-crossover26.3-r29", "x64-crossover26.3-r31", "x64-crossover26.3-r33"] {
+                    "x64-crossover26.3-r29", "x64-crossover26.3-r31", "x64-crossover26.3-r33", "x64-crossover26.3-r35"] {
             let wanted = try one(pin)
             let offered = all.filter { EngineManifest.satisfies(current: $0, wanted: wanted) && $0.runs(onMacOS: "27.0") }
                 .max { (EngineManifest.revision(of: $0.id) ?? 0) < (EngineManifest.revision(of: $1.id) ?? 0) }
-            XCTAssertEqual(offered?.id, "x64-crossover26.3-r35", "a pin on \(pin) must get the newest D3DMetal 3 revision")
+            XCTAssertEqual(offered?.id, "x64-crossover26.3-r37", "a pin on \(pin) must get the newest D3DMetal 3 revision")
         }
         let forzaPin = try one("x64-crossover26.3-r18")
         let forOffer = all.filter { EngineManifest.satisfies(current: $0, wanted: forzaPin) && $0.runs(onMacOS: "27.0") }
             .max { (EngineManifest.revision(of: $0.id) ?? 0) < (EngineManifest.revision(of: $1.id) ?? 0) }
-        XCTAssertEqual(forOffer?.id, "x64-crossover26.3-r34", "Forza Horizon 6's pin gets the newest D3DMetal 4 revision")
+        XCTAssertEqual(forOffer?.id, "x64-crossover26.3-r36", "Forza Horizon 6's pin gets the newest D3DMetal 4 revision")
         XCTAssertFalse(EngineManifest.satisfies(current: try one("x64-crossover26.3-r21"), wanted: forzaPin), "r21 lacks D3DMetal 4")
     }
 
@@ -315,14 +315,64 @@ final class BundledEngineTests: XCTestCase {
         XCTAssertFalse(EngineManifest.satisfies(current: r35, wanted: try one("x64-crossover26.3-r18")), "r35 lacks D3DMetal 4")
     }
 
+    /// r36 and r37 are r34 and r35 with one rebuilt Wine: patches 0032 to 0035, 0037, 0044 (AES-ECB decryption divided
+    /// by zero, Astroneer, highball#912) and 0045 (HB_MF_SYSMEM_VIDEO=1, Drunken Goddess Reflux, highball#903). Nothing
+    /// else differs, not even the Steam browser defaults or the Direct3D 9 rule, so only Wine downloads.
+    func testR36AndR37AreR34AndR35WithTheNewWine() throws {
+        let all = try manifests()
+        func one(_ id: String) throws -> EngineManifest { try XCTUnwrap(all.first { $0.id == id }, "\(id) missing") }
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        for (old, new) in [("x64-crossover26.3-r34", "x64-crossover26.3-r36"), ("x64-crossover26.3-r35", "x64-crossover26.3-r37")] {
+            let o = try one(old), n = try one(new)
+            let wine = try XCTUnwrap(n.components["wine"])
+            XCTAssertNotEqual(wine.sha256, o.components["wine"]?.sha256, "\(new) carries the rebuilt Wine")
+            XCTAssertEqual(wine.sha256, "00feb560f184129caa62e2e20936eddc7ca3aa3a841ea27b4ef61ffd88c088ed")
+            XCTAssertEqual(wine.size, 335_483_240)
+            XCTAssertEqual(wine.url.absoluteString,
+                           "https://github.com/gauthierpiarrette/highball-engine/releases/download/engine-wine-11.0-20261225T040236Z-0033-0037-0044-0045/engine-wine-11.0-20261225T040236Z-0033-0037-0044-0045.tar.gz")
+            XCTAssertEqual(n.displayName, o.displayName.replacingOccurrences(of: String(old.suffix(3)), with: String(new.suffix(3))))
+            XCTAssertEqual(n.notes?.dropFirst().map { $0 }, o.notes, "\(new)'s notes are \(old)'s under one new first note")
+            XCTAssertTrue(n.notes?.first?.hasPrefix(String(new.suffix(3)) + " (") == true)
+            // Everything but the id, the name, the notes and the Wine archive's url, sha256, size, version and note is
+            // the base's, byte for byte once encoded, the Wine component's kind, licence and extraction included.
+            let base = try XCTUnwrap(o.components["wine"])
+            var wineBack = wine
+            wineBack.url = base.url; wineBack.sha256 = base.sha256; wineBack.size = base.size
+            wineBack.version = base.version; wineBack.note = base.note
+            var same = n
+            same.id = o.id; same.displayName = o.displayName; same.notes = o.notes; same.components["wine"] = wineBack
+            XCTAssertEqual(String(decoding: try encoder.encode(same), as: UTF8.self), String(decoding: try encoder.encode(o), as: UTF8.self),
+                           "\(new) differs from \(old) by more than its Wine archive")
+        }
+        let r34 = try one("x64-crossover26.3-r34"), r35 = try one("x64-crossover26.3-r35")
+        let r36 = try one("x64-crossover26.3-r36"), r37 = try one("x64-crossover26.3-r37")
+        XCTAssertEqual(r36.components["wine"]?.sha256, r37.components["wine"]?.sha256, "one Wine build behind both, downloaded once")
+        XCTAssertTrue(EngineManifest.satisfies(current: r36, wanted: try one("x64-crossover26.3-r18")), "r36 carries D3DMetal 4")
+        XCTAssertFalse(EngineManifest.satisfies(current: r37, wanted: try one("x64-crossover26.3-r18")), "r37 lacks D3DMetal 4")
+        // Who gets them: a pin is offered the newest revision that carries it, so a new environment (on the default
+        // engine) given a recipe that pins r34 is offered r36 on macOS 27, and one that pins r35 is offered r37 on any
+        // macOS. An environment already on r34 or r35 satisfies its pin and is not asked to move.
+        let def = try EngineManifest.load(from: engines.deletingLastPathComponent().appending(path: "engine-manifest.json"))
+        let known = all + [def]
+        func pin(_ id: String) throws -> Recipe {
+            try JSONDecoder().decode(Recipe.self, from: Data(#"{"id": "pin", "kind": "game", "title": "Pin", "steps": [], "engine": "\#(id)"}"#.utf8))
+        }
+        XCTAssertEqual(try pin(r34.id).engineToOffer(current: def, known: known, macOS: "27.0")?.id, r36.id)
+        XCTAssertEqual(try pin(r35.id).engineToOffer(current: def, known: known, macOS: "27.0")?.id, r37.id)
+        XCTAssertEqual(try pin(r35.id).engineToOffer(current: def, known: known, macOS: "26.0")?.id, r37.id)
+        XCTAssertEqual(try pin(r35.id).engineToOffer(current: def, known: known, macOS: "14.0")?.id, r37.id)
+        XCTAssertNil(try pin(r34.id).engineToOffer(current: r34, known: known, macOS: "27.0"), "an environment on r34 stays there")
+        XCTAssertNil(try pin(r35.id).engineToOffer(current: r35, known: known, macOS: "27.0"), "an environment on r35 stays there")
+    }
+
     /// Under D3DMetal and DXMT on macOS 27 Steam's browser draws in its own process: without it
     /// D3DMetal's separate GPU process dies on setDisplaySyncEnabled, and in both modes the in-game
     /// overlay stays hidden. DXVK doesn't get the flag, since it makes Steam's window flicker there
     /// (highball#743).
     func testCurrentWine11EnginesGiveSteamsBrowserInProcessGPUUnderD3DMetalAndDXMTOnly() throws {
         let all = try manifests()
-        for id in ["x64-crossover26.3-r34", "x64-crossover26.3-r35"] {
-            let m = try XCTUnwrap(all.first { $0.id == id })
+        for id in ["x64-crossover26.3-r34", "x64-crossover26.3-r35", "x64-crossover26.3-r36", "x64-crossover26.3-r37"] {
+            let m = try XCTUnwrap(all.first { $0.id == id }, "\(id) missing")
             for mode in Renderer.allCases {
                 XCTAssertEqual(m.appDefaults(for: mode)["steamwebhelper.exe"]?["CommandLineAppend"],
                                [.d3dmetal, .dxmt].contains(mode) ? "--in-process-gpu" : nil, "\(id) \(mode.rawValue)")
