@@ -846,6 +846,19 @@ public extension Recipe {
         return revisions.contains { $0.runs(onMacOS: macOS) } ? nil : wanted.minMacOS
     }
 
+    /// The macOS version Play asks about for an environment on `current`, before any other question: engineMacOSFloor,
+    /// unless the environment's engine already carries what the pin needs, in which case it plays as it is. Until
+    /// 0.10.33 "already carries" was the revision number alone, so on macOS 26 an environment on the Wine 11 r37
+    /// (D3DMetal 3) counted as on Drunken Goddess Reflux's r36 (D3DMetal 4). Play skipped this ask, the engine ask then
+    /// offered r36, which cannot install below macOS 27, and the game never started there (found 2026-12-25, Forza
+    /// Horizon 6's r18 the same). EngineManifest.satisfies also wants the pin's components. Nil when there is nothing to
+    /// ask. `current` is nil when the environment's engine is not installed, which asks as before.
+    func macOSAsk(current: EngineManifest?, bundled: [EngineManifest], macOS: String = EngineManifest.currentMacOS) -> String? {
+        guard let floor = engineMacOSFloor(bundled: bundled, macOS: macOS) else { return nil }
+        guard let current, let id = engine, let wanted = bundled.first(where: { $0.id == id }) else { return floor }
+        return EngineManifest.satisfies(current: current, wanted: wanted) ? nil : floor
+    }
+
     /// The engine this recipe names when no manifest this build ships carries it and the
     /// environment is not already on it or a later revision of its line: the fix reached the
     /// database before the Highball that ships its engine (The Last Flame's r11 pin,
