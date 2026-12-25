@@ -203,26 +203,33 @@ final class EngineArchTests: XCTestCase {
     /// Mach-O and an arm64 engine are left as they are.
     func testAnIntelEnginesUnsignedLoaderIsSignedWithAnIdentifier() throws {
         let intel = manifest("x86_64", requires: ["rosetta2"])
-        let root = tempRoot("x64-engine-sign")
+        let paths = HighballPaths(home: tempRoot("x64-engine-sign"))
+        let store = EngineStore(paths: paths)
+        let root = paths.engine(intel.id)
         let launcher = root.appending(path: "engine/bin/wine"), loader = root.appending(path: "engine/lib/wine/x86_64-unix/wine")
         let server = root.appending(path: "engine/bin/wineserver")
         for url in [launcher, loader, server] { try unsignedExecutable(at: url) }
-        XCTAssertTrue(EngineStore.isUnsignedMachO(loader), "the test starts from what CI ships")
+        try intel.save(to: root.appending(path: "manifest.json"))
 
-        try EngineStore().signIntelLoader(root, manifest: intel)
+        let installed = try store.installedEngines()
+        _ = try store.engine(intel.id)
+        XCTAssertTrue(EngineStore.isUnsignedMachO(launcher), "reading an engine leaves its launcher unsigned")
+        XCTAssertTrue(EngineStore.isUnsignedMachO(loader), "reading an engine leaves its loader unsigned")
+
+        store.signInstalledIntelLoaders(installed)
         for url in [launcher, loader] {
             XCTAssertEqual(EngineStore.signingIdentifier(of: url), EngineStore.intelLoaderIdentifier, url.lastPathComponent)
             XCTAssertFalse(EngineStore.isUnsignedMachO(url))
             XCTAssertTrue(FileManager.default.isExecutableFile(atPath: url.path), "the copy keeps its mode")
-            XCTAssertNoThrow(try Shell.run(url.path, []), "a signed loader still starts")
+            XCTAssertNoThrow(try Shell.run("/usr/bin/codesign", ["--verify", "--strict", url.path]), "the signature is valid")
         }
         XCTAssertTrue(EngineStore.isUnsignedMachO(server), "only the loader hosts Windows programs")
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: loader.deletingLastPathComponent().path), ["wine"], "no signing copy is left behind")
 
-        // A second read changes nothing.
-        let signed = try EngineStore().sha256(of: loader)
-        try EngineStore().signIntelLoader(root, manifest: intel)
-        XCTAssertEqual(try EngineStore().sha256(of: loader), signed)
+        // A second startup pass changes nothing.
+        let signed = try store.sha256(of: loader)
+        store.signInstalledIntelLoaders(installed)
+        XCTAssertEqual(try store.sha256(of: loader), signed)
 
         // A loader that came signed keeps its own signature.
         let other = tempRoot("x64-engine-presigned")

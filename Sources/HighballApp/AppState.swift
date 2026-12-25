@@ -1227,7 +1227,7 @@ final class AppState {
     var engineStore: EngineStore { EngineStore(paths: paths) }
     var bottleStore: BottleStore { BottleStore(paths: paths) }
 
-    private var prunedLogsThisRun = false
+    @ObservationIgnored private var hasRefreshed = false
 
     /// Re-reads the launchers' install records when they change (a download starting or
     /// finishing in an open Steam window), so the library follows without a relaunch.
@@ -1311,15 +1311,19 @@ final class AppState {
 
     func refresh() {
         forgetProgramExecutables()
-        if !prunedLogsThisRun {
-            prunedLogsThisRun = true
+        let firstRefresh = !hasRefreshed
+        if firstRefresh {
+            hasRefreshed = true
             let n = LogPruner.prune(directory: paths.logs)
             if n > 0 { appendLog("pruned \(n) old log file(s)") }
         }
         // Facts a newer bundled manifest states about an installed engine reach its installed
         // manifest here, before the engines are read (the r11/r12 Direct3D 9 rule, highball#198).
-        engineStore.adoptKnownFacts(known: Self.knownManifests)
-        engines = (try? engineStore.installedEngines()) ?? []
+        let store = engineStore
+        store.adoptKnownFacts(known: Self.knownManifests)
+        let installed = (try? store.installedEngines()) ?? []
+        if firstRefresh { store.signInstalledIntelLoaders(installed) }
+        engines = installed
         lsfgShimDirs = Dictionary(engines.compactMap { e in e.resolveLsfgShimDir().map { (e.id, $0) } }, uniquingKeysWith: { a, _ in a })
         bottles = (try? bottleStore.list()) ?? []
         damagedBottles = (try? bottleStore.damaged()) ?? []

@@ -50,7 +50,6 @@ public struct EngineStore: Sendable {
             guard let m = try? EngineManifest.load(from: manifest) else { return nil }
             try? linkRuntime(dir)   // heals broken runtime links from pre-0.7.9 installs
             try? linkSignedLoader(dir, manifest: m)   // an app that moved repoints its arm64 engines
-            try? signIntelLoader(dir, manifest: m)    // engines installed before their loader was signed
             // GStreamer took the plugin folder's `._libgst*.dylib` files for plugins (see AppleDouble); this also
             // heals engines installed before the cleanup.
             AppleDouble.removeTwins(in: InstalledEngine(manifest: m, root: dir).gstreamerPluginDir, recursive: false)
@@ -275,7 +274,6 @@ public struct EngineStore: Sendable {
         let m = try EngineManifest.load(from: root.appending(path: "manifest.json"))
         try? linkRuntime(root)      // heals broken runtime links from pre-0.7.9 installs
         try? linkSignedLoader(root, manifest: m)
-        try? signIntelLoader(root, manifest: m)
         return InstalledEngine(manifest: m, root: root)
     }
 
@@ -296,6 +294,13 @@ public struct EngineStore: Sendable {
             if (try? m.save(to: engine.root.appending(path: "manifest.json"))) != nil { updated.append(engine.id) }
         }
         return updated
+    }
+
+    /// Gives older installs a best-effort signing pass at app startup.
+    public func signInstalledIntelLoaders(_ engines: [InstalledEngine]) {
+        for engine in engines {
+            try? signIntelLoader(engine.root, manifest: engine.manifest)
+        }
     }
 
     // MARK: Install
@@ -623,8 +628,7 @@ public struct EngineStore: Sendable {
     /// Only a regular, unsigned Mach-O is signed. A loader that already carries a signature keeps
     /// it (the Sikarugir builds are signed org.winehq.wine). An arm64 engine runs through the
     /// helper (linkSignedLoader). The signed copy replaces the file with a rename, so a running
-    /// Wine keeps the file it started from. Redone on every read of the engine, like
-    /// linkSignedLoader, so an engine installed earlier heals on the next launch.
+    /// Wine keeps the file it started from. Runs at install and once at app startup for older installs.
     func signIntelLoader(_ root: URL, manifest: EngineManifest) throws {
         guard !manifest.isNativeARM64 else { return }
         for file in ["engine/bin/wine", "engine/lib/wine/\(manifest.unixLibDir)/wine"] {
