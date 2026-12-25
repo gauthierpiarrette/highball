@@ -155,6 +155,36 @@ final class EngineChannelsTests: XCTestCase {
         XCTAssertNil(try recipe(engine: "arm64-line-r9").engineMacOSFloor(bundled: [r5], macOS: "15.0"))
     }
 
+    /// Play's macOS ask goes by what the environment's engine carries, not by its revision number. On macOS 26 an
+    /// environment on the Wine 11 r37 (D3DMetal 3) is not on Drunken Goddess Reflux's r36 (D3DMetal 4), so the ask comes,
+    /// and its Play without it starts the game as before. Until 0.10.33 the ask was skipped there, r36 was offered and
+    /// could not install, and the game never started (2026-12-25). The shipped manifests, so a change to them shows here.
+    func testTheMacOSAskGoesByWhatTheEnvironmentsEngineCarries() throws {
+        let dir = repo.appending(path: "spike/engines")
+        let r35 = try EngineManifest.load(from: dir.appending(path: "x64-crossover26.3-r35.json"))
+        let r36 = try EngineManifest.load(from: dir.appending(path: "x64-crossover26.3-r36.json"))
+        let r37 = try EngineManifest.load(from: dir.appending(path: "x64-crossover26.3-r37.json"))
+        let def = try EngineManifest.load(from: repo.appending(path: "spike/engine-manifest.json"))
+        let bundled = [def, r35, r36, r37]
+        let game = try recipe(engine: r36.id)
+        for current in [r37, r35, def] {
+            XCTAssertEqual(game.macOSAsk(current: current, bundled: bundled, macOS: "26.6.2"), "27.0", "\(current.id) lacks D3DMetal 4")
+            XCTAssertNil(game.macOSAsk(current: current, bundled: bundled, macOS: "27.0"), "\(current.id) on macOS 27 goes to the engine ask")
+        }
+        XCTAssertTrue(EngineManifest.isAtOrAfter(current: r37.id, wanted: r36.id), "the revision number alone said r37 was on r36")
+        XCTAssertEqual(game.macOSAsk(current: nil, bundled: bundled, macOS: "26.6.2"), "27.0", "an engine that is not installed asks")
+        XCTAssertNil(game.macOSAsk(current: r36, bundled: bundled, macOS: "26.6.2"), "an environment on the pin plays as it is")
+        // A pin that runs on this macOS never asks, whatever the environment runs.
+        XCTAssertNil(try recipe(engine: r35.id).macOSAsk(current: def, bundled: bundled, macOS: "26.6.2"))
+        // Forza Horizon 6's kind of pin, an earlier D3DMetal 4 revision: r37 does not carry it either.
+        let d3dmetal4 = try manifest(id: "x64-line-r18", channel: nil, minMacOS: "27.0")
+        var later = try manifest(id: "x64-line-r37", channel: nil, minMacOS: "14.0")
+        later.components = [:]
+        var withD3DMetal = d3dmetal4
+        withD3DMetal.components = r36.components
+        XCTAssertEqual(try recipe(engine: "x64-line-r18").macOSAsk(current: later, bundled: [withD3DMetal, later], macOS: "26.0"), "27.0")
+    }
+
     func testEveryEngineThePlayersHaveTodayHasNoChannel() throws {
         let dir = repo.appending(path: "spike/engines")
         let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)

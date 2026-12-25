@@ -5,6 +5,14 @@
     <link>https://github.com/gauthierpiarrette/highball</link>
     <description>Run Windows games on Apple Silicon.</description>
     <item>
+      <title>Highball 0.10.32</title>
+      <description><![CDATA[Owned Steam games show in the library again after Steam's December update, saves can be copied, the library has a list layout, and Emulate display mode changes reaches the programs Steam starts for a game.]]></description>
+      <pubDate>Fri, 25 Dec 2026 06:24:53 +0100</pubDate>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:phasedRolloutInterval>86400</sparkle:phasedRolloutInterval>
+      <enclosure url="https://github.com/gauthierpiarrette/highball/releases/download/v0.10.32/Highball-0.10.32.zip" sparkle:version="0.10.32" sparkle:shortVersionString="0.10.32" sparkle:edSignature="OX/lW1SS4tiCAcVbegEnXYxRdYAUyTJGj7hA6fNiBgbZ5wlArs7Kuv8PnQ8cjB+GGzhtj5LLdrbkmZ32tE52AQ==" length="11182831" type="application/octet-stream"/>
+    </item>
+    <item>
       <title>Highball 0.10.31</title>
       <description><![CDATA[Setup works again for new players. Highball downloads its engine files from its own mirror.]]></description>
       <pubDate>Fri, 11 Dec 2026 16:05:28 +0100</pubDate>

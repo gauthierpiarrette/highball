@@ -267,7 +267,7 @@ struct GameDetailView: View {
                     .help(L("Game settings"))
                 }
             }
-            if item.installed, !blocked { willDoCard }
+            if item.readyOnWindows, !blocked { willDoCard }
             libraryInfo
         }
     }
@@ -802,7 +802,11 @@ struct GameDetailView: View {
                 }
                 .buttonStyle(.borderedProminent).controlSize(.large).tint(HB.amber)
                 .disabled(state.macPlayUnavailable(item))
-                if item.installed {
+                if item.needsSteamUpdate, let bottle {
+                    Button(state.steamLauncherTitle(in: bottle)) { state.showSteam(in: bottle) }
+                        .controlSize(.large).disabled(state.busy)
+                    steamUpdateNote
+                } else if item.installed {
                     // Not while the Mac build Highball started runs: one build at a time.
                     Button(L("Play the Windows version")) { commitTypedArguments(); state.play(item, windowsBuild: true) }
                         .controlSize(.large).disabled(state.busy || blocked || state.isRunningNow(item))
@@ -810,7 +814,17 @@ struct GameDetailView: View {
                     Text(item.source == .steam ? L("Starts through Steam for Mac.") : L("Opens the Mac version, without Wine."))
                         .font(.callout).foregroundStyle(.secondary)
                 }
-            } else if item.installed {
+            } else if item.needsSteamUpdate, let bottle {
+                Button { state.showSteam(in: bottle) } label: {
+                    primaryActionLabel(state.steamLauncherTitle(in: bottle), symbol: "arrow.triangle.2.circlepath")
+                }
+                .buttonStyle(.borderedProminent).controlSize(.large).tint(HB.amber).disabled(state.busy)
+                steamUpdateNote
+                if item.installedOnMac {
+                    Button(L("Play on Mac")) { commitTypedArguments(); state.playOnMac(item) }.controlSize(.large)
+                        .disabled(state.macPlayUnavailable(item))
+                }
+            } else if item.readyOnWindows {
                 Button { commitTypedArguments(); state.play(item) } label: {
                     primaryActionLabel(L("Play"), symbol: "play.fill")
                 }
@@ -891,6 +905,11 @@ struct GameDetailView: View {
                 Text(L("Not installed.")).font(.callout).foregroundStyle(.secondary)
             }
         }
+    }
+
+    private var steamUpdateNote: some View {
+        Text(L("The Windows version is installed. Finish the update in Steam’s Downloads before playing."))
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
     private func localizedWillDo(_ line: GamePageCopy.WillDo) -> String {
@@ -1002,9 +1021,20 @@ struct GameDetailView: View {
                             HStack(alignment: .top, spacing: 12) {
                                 Text(L("Display mode")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading).padding(.top, 2)
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Toggle(L("Emulate display mode changes"), isOn: Binding(
-                                        get: { emulated }, set: { state.setDisplayModeEmulation($0, for: item) }))
+                                    // Two sources so the box can show partly on (a dash) when only
+                                    // some of the programs it reads have the value. A click sets
+                                    // both, and AppState drops the second call. From partly on a
+                                    // click turns all of the game's programs on, whatever value
+                                    // SwiftUI hands over.
+                                    let set: (Bool) -> Void = { state.setDisplayModeEmulation(emulated == .mixed ? true : $0, for: item) }
+                                    Toggle(L("Emulate display mode changes"),
+                                           sources: [Binding(get: { emulated != .off }, set: set), Binding(get: { emulated == .on }, set: set)],
+                                           isOn: \.self)
                                         .toggleStyle(.checkbox)
+                                    if emulated == .mixed {
+                                        Text(L("On for only some of this game's programs. A click turns it on for all of them."))
+                                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                    }
                                     Text(L("For a game that opens small, off-centre, or refuses its fullscreen mode. The Mac cannot switch its display for it, so Wine pretends and scales the picture instead. A fix from the database may have set this already."))
                                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                                 }
@@ -1151,7 +1181,14 @@ struct GameDetailView: View {
                             HStack(alignment: .firstTextBaseline, spacing: 12) {
                                 Text(L("Also installed in")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
                                 Text(other).font(.callout)
-                                Button(L("Play there")) { commitTypedArguments(); state.play(item.homed(in: other)) }.controlSize(.small)
+                                let copy = item.homed(in: other)
+                                if copy.needsSteamUpdate, let environment = state.bottles.first(where: { $0.name == other }) {
+                                    Button(state.steamLauncherTitle(in: environment)) { state.showSteam(in: environment) }
+                                        .controlSize(.small).disabled(state.busy)
+                                    Text(L("Update required")).font(.caption).foregroundStyle(.secondary)
+                                } else {
+                                    Button(L("Play there")) { commitTypedArguments(); state.play(copy) }.controlSize(.small)
+                                }
                             }
                         }
                         HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -1167,12 +1204,21 @@ struct GameDetailView: View {
                                     .help(state.uninstallWaitsFor(item).map { String(format: L("Available once “%@” has finished."), $0) }
                                           ?? L("Steam and the Epic tools do their own uninstalling, so their libraries stay right."))
                             }
-                            if MacAppStub.existing(for: item.title) != nil {
-                                Button(L("Remove the Mac app")) { state.removeMacApp(title: item.title) }.controlSize(.small)
-                                    .help(L("Moves this game's Mac app in ~/Applications/Highball to the Trash."))
+                            if state.hasMacApp(libraryID: item.id) {
+                                Button(L("Update the Mac app")) { state.makeMacApp(for: item) }.controlSize(.small)
+                                Button(L("Remove the Mac app")) { state.removeMacApp(libraryID: item.id) }.controlSize(.small)
+                                    .help(L("Moves this game's Mac shortcut to the Trash."))
                             } else if PlayLink.target(for: item) != nil {
                                 Button(L("Make a Mac app…")) { state.makeMacApp(for: item) }.controlSize(.small)
-                                    .help(L("A real app in ~/Applications/Highball with the game's own icon, for the Dock, Spotlight or Launchpad. It starts the game without opening Highball first."))
+                                    .help(L("Creates a Mac app with this game's icon in your shortcut folder. Open it from the Dock, Spotlight or Launchpad to start the game without opening Highball first."))
+                            }
+                        }
+                        if item.installed {
+                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                Text(L("Saves")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
+                                Button(L("Copy save folder…")) { state.copyGameSaves(for: item, in: bottle) }
+                                    .controlSize(.small).disabled(state.busy || running != nil)
+                                    .help(L("Choose the game's local save folder and make a separate copy. Quit the game first."))
                             }
                         }
                         if let log = state.lastLaunchLog(for: item) {

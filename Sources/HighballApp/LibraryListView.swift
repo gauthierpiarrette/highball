@@ -407,7 +407,7 @@ struct LibraryListRow: View {
 
     private var entry: GameDBEntry? { state.gameDB.entry(for: item) }
     /// The grid's rule for Play (LibraryTile.playable): anti-cheat blocks the Windows build only.
-    private var playable: Bool { (state.prefersMacBuild(item) || (item.installed && entry?.isBlocked != true)) && !state.busy }
+    private var playable: Bool { (state.prefersMacBuild(item) || (item.readyOnWindows && entry?.isBlocked != true)) && !state.busy }
     private var verdict: (String, Color)? { verdictLabel(entry?.status) }
 
     var body: some View {
@@ -461,6 +461,7 @@ struct LibraryListRow: View {
     }
 
     private var installedText: String {
+        if item.needsSteamUpdate { return L("Update required") }
         if item.installed { return L("Installed") }
         if item.installedOnMac { return L("Mac version") }
         // A program whose file is gone, as on the tile (highball#269).

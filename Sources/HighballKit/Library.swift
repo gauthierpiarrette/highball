@@ -40,6 +40,8 @@ public struct LibraryItem: Identifiable, Sendable, Hashable {
     public let artworkWide: URL?
     /// Dedup leftovers: other bottles holding the same Steam game (detail view only).
     public let otherBottles: [String]
+    /// Steam updates belong to a particular copy. Another environment can already be ready.
+    private let steamUpdates: Set<String>
     public let sizeOnDisk: Int64
     public let lastPlayed: Date?
     /// GOG's or Epic's catalog lists a Mac version of the game, which the same purchase includes.
@@ -51,17 +53,22 @@ public struct LibraryItem: Identifiable, Sendable, Hashable {
                 installed: Bool, installedOnMac: Bool = false, steamAppID: Int? = nil, epicAppName: String? = nil,
                 gogID: String? = nil, gogSteamAppID: Int? = nil, battleNetProduct: String? = nil,
                 pinID: UUID? = nil, artworkTall: URL? = nil, artworkWide: URL? = nil,
-                otherBottles: [String] = [], sizeOnDisk: Int64 = 0, lastPlayed: Date? = nil, macListed: Bool = false) {
+                otherBottles: [String] = [], steamUpdates: Set<String> = [],
+                sizeOnDisk: Int64 = 0, lastPlayed: Date? = nil, macListed: Bool = false) {
         self.source = source; self.id = id; self.title = title; self.bottleName = bottleName
         self.installed = installed; self.installedOnMac = installedOnMac
         self.steamAppID = steamAppID; self.epicAppName = epicAppName
         self.gogID = gogID; self.gogSteamAppID = gogSteamAppID; self.battleNetProduct = battleNetProduct
         self.pinID = pinID; self.artworkTall = artworkTall; self.artworkWide = artworkWide
-        self.otherBottles = otherBottles; self.sizeOnDisk = sizeOnDisk; self.lastPlayed = lastPlayed
+        self.otherBottles = otherBottles; self.steamUpdates = steamUpdates
+        self.sizeOnDisk = sizeOnDisk; self.lastPlayed = lastPlayed
         self.macListed = macListed
     }
 
-    /// Playable here in either build: the Windows one in a bottle or the Mac one in Steam for Mac.
+    public var needsSteamUpdate: Bool { bottleName.map(steamUpdates.contains) ?? false }
+    public var readyOnWindows: Bool { installed && !needsSteamUpdate }
+
+    /// Installed in either build, including a Windows copy waiting for a Steam update.
     public var installedAnywhere: Bool { installed || installedOnMac }
 
     /// The same game seen from another environment: the library shows one tile per Steam game,
@@ -76,7 +83,8 @@ public struct LibraryItem: Identifiable, Sendable, Hashable {
                            installedOnMac: installedOnMac, steamAppID: steamAppID, epicAppName: epicAppName,
                            gogID: gogID, gogSteamAppID: gogSteamAppID, battleNetProduct: battleNetProduct,
                            pinID: pinID, artworkTall: artworkTall, artworkWide: artworkWide,
-                           otherBottles: others, sizeOnDisk: holds ? 0 : sizeOnDisk, lastPlayed: lastPlayed, macListed: macListed)
+                           otherBottles: others, steamUpdates: steamUpdates,
+                           sizeOnDisk: holds ? 0 : sizeOnDisk, lastPlayed: lastPlayed, macListed: macListed)
     }
 }
 
@@ -103,13 +111,30 @@ public enum LibraryIndex {
         return items.filter { LibraryStore.isHidden($0.id, in: hidden) == showingHidden }
     }
 
-    /// Launcher pins are infrastructure, not games — they never appear in the library, and
-    /// launching one is not "playing" for the Continue shelf. Single source of truth for the
-    /// filter BottleView's Programs section shares.
+    /// Launcher pins are infrastructure, not games: the launcher's own tile opens them, and
+    /// launching one is not "playing" for the Continue shelf. The library and BottleView's
+    /// Programs leave them out through `hidesLauncherPin`, which also asks whether that tile is there.
     public static func isLauncherPin(_ pin: Pin) -> Bool {
-        let launcherNames = ["steam", "epic games", "battle.net", "gog galaxy", "ea app",
-                             "ubisoft connect", "rockstar launcher", "rockstar"]
-        return launcherNames.contains(pin.name.lowercased())
+        launcherRecipe(named: pin.name) != nil
+    }
+
+    /// The launcher recipe whose pin carries this name (the recipes name their pins after the store).
+    static func launcherRecipe(named name: String) -> String? {
+        let recipes = ["steam": "steam", "epic games": "epic-games", "battle.net": "battle-net",
+                       "gog galaxy": "gog-galaxy", "ea app": "ea-app", "ubisoft connect": "ubisoft-connect",
+                       "rockstar launcher": "rockstar", "rockstar": "rockstar"]
+        return recipes[name.lowercased()]
+    }
+
+    /// Whether a pin stays out of the library and the environment's Programs: a launcher's pin
+    /// while the launcher's tile stands for it (its recipe is recorded in that environment), or
+    /// once its program is gone (what a stopped install leaves). A launcher the player installed
+    /// and pinned by hand, with no recipe recorded, shows like any program: its tile says Install
+    /// there, so hiding the pin too left the launcher nowhere (highball-db#1772, a Ubisoft Connect
+    /// pinned by hand). `exists` is whether the pin's program is on disk.
+    public static func hidesLauncherPin(_ pin: Pin, in bottle: Bottle, exists: Bool) -> Bool {
+        guard let recipe = launcherRecipe(named: pin.name) else { return false }
+        return bottle.settings.recipes.contains(recipe) || !exists
     }
 
     /// A program added by hand that is a GOG game the library now shows, in the same environment
@@ -307,6 +332,7 @@ public enum LibraryIndex {
             let primary = copies.min { a, b in
                 if let lp = lastPlayedBottle, (a.bottle == lp) != (b.bottle == lp) { return a.bottle == lp }
                 if a.game.isReady != b.game.isReady { return a.game.isReady }
+                if a.game.isInstalled != b.game.isInstalled { return a.game.isInstalled }
                 return before(a.bottle, b.bottle)
             }!
             let acfPlayed = (copies.compactMap(\.game.lastPlayed) + [onMac[appid]?.lastPlayed].compactMap { $0 }).max()
@@ -315,10 +341,11 @@ public enum LibraryIndex {
             let owned = steamOwnedByBottle.values.lazy.compactMap { $0.first { $0.appid == appid } }.first
             items.append(LibraryItem(
                 source: .steam, id: id, title: primary.game.name, bottleName: primary.bottle,
-                installed: primary.game.isReady, installedOnMac: onMac[appid] != nil, steamAppID: appid,
+                installed: primary.game.isInstalled, installedOnMac: onMac[appid] != nil, steamAppID: appid,
                 artworkTall: owned?.localCapsule ?? primary.game.capsuleImage,
                 artworkWide: owned?.localHeader ?? primary.game.headerImage,
                 otherBottles: copies.map(\.bottle).filter { $0 != primary.bottle }.sorted(),
+                steamUpdates: Set(copies.compactMap { $0.game.hasPendingUpdate ? $0.bottle : nil }),
                 sizeOnDisk: primary.game.sizeOnDisk,
                 lastPlayed: [acfPlayed, recorded].compactMap { $0 }.max()))
         }
@@ -421,12 +448,14 @@ public enum LibraryIndex {
         // the Installed filter kept listing them). `pinExists` is the app's check of the disk;
         // without one every pin counts, so the index stays testable without a filesystem.
         for bottle in bottles {
-            for pin in bottle.settings.pins where !isLauncherPin(pin) {
+            for pin in bottle.settings.pins {
                 let id = "pin:\(bottle.name):\(pin.id.uuidString)"
                 if coveredPins.contains(id) { continue }   // its GOG tile stands for it
+                let exists = pinExists(bottle, pin)
+                if hidesLauncherPin(pin, in: bottle, exists: exists) { continue }
                 items.append(LibraryItem(
                     source: .pin, id: id, title: pin.name, bottleName: bottle.name,
-                    installed: pinExists(bottle, pin), pinID: pin.id,
+                    installed: exists, pinID: pin.id,
                     lastPlayed: plays[id]?.lastPlayedAt))
             }
         }
@@ -439,7 +468,7 @@ public enum LibraryIndex {
     /// plus the programs and Epic games that live in it. Games the account owns but has not
     /// installed are not in any environment, so they are not counted.
     public static func footprint(of bottle: String, items: [LibraryItem], steamGames: [SteamGame]) -> (count: Int, bytes: Int64) {
-        let steam = steamGames.filter(\.isReady)
+        let steam = steamGames.filter(\.isInstalled)
         let others = items.filter { $0.source != .steam && $0.bottleName == bottle && $0.installed }
         return (steam.count + others.count,
                 steam.reduce(Int64(0)) { $0 + $1.sizeOnDisk } + others.reduce(Int64(0)) { $0 + $1.sizeOnDisk })
@@ -459,6 +488,8 @@ public enum LibraryListing {
         /// "installed" read as "installed anywhere" (highball#432).
         public let installedOnWindows: Bool
         public let installedOnMac: Bool
+        /// Present only when the installed Windows copy is waiting for Steam.
+        public let needsSteamUpdate: Bool?
         /// Hidden from the library by the player, so a frontend can leave it out too (highball#432).
         public let hidden: Bool
     }
@@ -466,14 +497,16 @@ public enum LibraryListing {
     /// `title` is the name shown in the app: a custom one (NameStore) or the store's.
     public static func entry(_ item: LibraryItem, title: String, hidden: Bool = false) -> Entry {
         Entry(id: item.id, title: title, source: item.source.rawValue, environment: item.bottleName,
-              installedOnWindows: item.installed, installedOnMac: item.installedOnMac, hidden: hidden)
+              installedOnWindows: item.installed, installedOnMac: item.installedOnMac,
+              needsSteamUpdate: item.needsSteamUpdate ? true : nil, hidden: hidden)
     }
 
     public static func line(_ entry: Entry) -> String {
         func field(_ text: String) -> String {
             text.replacingOccurrences(of: "[\t\r\n]+", with: " ", options: .regularExpression)
         }
-        let state = entry.installedOnWindows ? "installed" : entry.installedOnMac ? "installed on Mac" : "not installed"
+        let state = entry.needsSteamUpdate == true ? "installed (update required)"
+            : entry.installedOnWindows ? "installed" : entry.installedOnMac ? "installed on Mac" : "not installed"
         return [entry.id, field(entry.title), field(entry.environment ?? "-"), state].joined(separator: "\t")
     }
 }

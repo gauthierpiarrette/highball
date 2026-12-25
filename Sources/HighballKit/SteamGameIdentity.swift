@@ -19,7 +19,7 @@ public actor SteamGameIdentity {
         }
         let folder = game.installFolder ?? steamRoot.appending(path: "steamapps/common/\(game.installdir)")
         do {
-            let info = try SteamAppInfo.read(steamRoot.appending(path: "appcache/appinfo.vdf"), only: [game.appid])[game.appid]
+            let info = try SteamAppInfo.read(steamRoot: steamRoot, only: [game.appid])[game.appid]
             let paths = Self.launchPaths(info?.windowsLaunchExecutables ?? [], in: folder)
             guard !paths.isEmpty else { try clear(game.appid, in: root); return }
             let unix = engine.engineDir.appending(path: "lib/wine/\(engine.manifest.unixLibDir)")

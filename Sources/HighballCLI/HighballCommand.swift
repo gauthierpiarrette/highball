@@ -988,8 +988,8 @@ struct LibraryCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "library",
         abstract: "List the library's games with the ids `highball play` takes.",
-        discussion: "One game per line, tab-separated: id, name, environment, and installed, installed on Mac or not installed.")
-    @Flag(help: "Only the games that can be played now.") var installed = false
+        discussion: "One game per line, tab-separated: id, name, environment, and installation status. Pending Steam updates are marked in the status and as needsSteamUpdate in JSON.")
+    @Flag(help: "Only installed games, including those waiting for a Steam update.") var installed = false
     @Flag(help: "Print JSON instead of lines.") var json = false
 
     func run() async throws {
@@ -1045,7 +1045,10 @@ struct Play: AsyncParsableCommand {
             guard let item = currentLibrary(paths: paths, epic: false).first(where: { $0.id == target.libraryID }) else {
                 fail("\(id) is not in this Highball's library. `highball library` lists the ids.")
             }
-            notInstalled = !item.installed && !item.installedOnMac
+            if item.needsSteamUpdate && !item.installedOnMac {
+                fail("\(id) is installed but needs an update. Open Steam in '\(item.bottleName ?? "Highball")' and finish the update under Downloads.")
+            }
+            notInstalled = !item.installedAnywhere
         }
         // The link the game's Mac app opens, with this install's token, so the app starts it
         // without asking; -g keeps Highball behind the game (MacAppStub.launchScript).

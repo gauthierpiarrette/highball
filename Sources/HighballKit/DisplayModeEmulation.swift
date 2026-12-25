@@ -44,6 +44,27 @@ public enum DisplayModeEmulation {
         return isOn(userReg: text, executableName: exe.lastPathComponent)
     }
 
+    /// What a game's box shows, read from the programs GamePrograms.statePrograms names: on when
+    /// every one of them has the value, off when none has, partly on (the checkbox's dash) when
+    /// some have. A game's box writes all of its programs together, so partly on is what other
+    /// writers leave: the switch of 0.10.31 and earlier, which wrote the largest program alone, a
+    /// value set by hand, or another game whose box wrote a program of the same name.
+    public enum State: Sendable, Equatable {
+        case off, mixed, on
+    }
+
+    /// The state for `executables`, read from user.reg without running Wine. Off with none.
+    public static func state(in bottle: Bottle, executables: [URL]) -> State {
+        guard let text = try? String(contentsOf: bottle.url.appending(path: "user.reg"), encoding: .utf8) else { return .off }
+        return state(userReg: text, executableNames: executables.map(\.lastPathComponent))
+    }
+
+    /// Pure: the same from the registry text.
+    public static func state(userReg: String, executableNames: [String]) -> State {
+        let on = executableNames.filter { isOn(userReg: userReg, executableName: $0) }.count
+        return on == 0 ? .off : on == executableNames.count ? .on : .mixed
+    }
+
     /// Pure: the registry text says `"EmulateModeset"="y"` under the program's X11 Driver key.
     public static func isOn(userReg: String, executableName: String) -> Bool {
         let raw = RegistryText.value(in: userReg, key: "Software\\Wine\\AppDefaults\\\(executableName)\\X11 Driver", name: valueName) ?? ""
@@ -64,6 +85,12 @@ public enum DisplayModeEmulation {
     /// Whether any program other than `except` has it on, read from the registry text: the list
     /// builder's value stays while one does.
     public static func othersOn(userReg: String, except executableName: String) -> Bool {
+        othersOn(userReg: userReg, except: [executableName])
+    }
+
+    /// The same, leaving out all of one game's programs.
+    public static func othersOn(userReg: String, except executableNames: [String]) -> Bool {
+        let excepted = Set(executableNames.map { $0.lowercased() })
         var current: String?
         for line in userReg.split(separator: "\n", omittingEmptySubsequences: false) {
             if line.hasPrefix("[") {
@@ -73,7 +100,7 @@ public enum DisplayModeEmulation {
                 if key.hasPrefix(prefix), key.hasSuffix(suffix) {
                     current = String(key.dropFirst(prefix.count).dropLast(suffix.count))
                 } else { current = nil }
-            } else if let program = current, program.lowercased() != executableName.lowercased(),
+            } else if let program = current, !excepted.contains(program.lowercased()),
                       program.lowercased() != listBuilder, line.lowercased().hasPrefix("\"\(valueName.lowercased())\"=\"y\"") {
                 return true
             }
@@ -86,15 +113,24 @@ public enum DisplayModeEmulation {
     /// start, and the list is rebuilt when the environment starts, so a change applies from the
     /// environment's next start.
     public static func set(_ on: Bool, in runner: WineRunner, executable exe: URL) async throws {
-        let key = key(forExecutable: exe)
+        try await set(on, in: runner, executables: [exe])
+    }
+
+    /// The same for each of a game's programs (GamePrograms). A program that never had the value
+    /// is not an error when it goes off: reg's failure there is only its exit code.
+    public static func set(_ on: Bool, in runner: WineRunner, executables: [URL]) async throws {
         let builder = Self.key(forExecutable: URL(fileURLWithPath: listBuilder))
         if on {
-            try await runner.regAdd(key: key, name: valueName, type: "REG_SZ", data: "y")
+            for exe in executables {
+                try await runner.regAdd(key: key(forExecutable: exe), name: valueName, type: "REG_SZ", data: "y")
+            }
             try await runner.regAdd(key: builder, name: valueName, type: "REG_SZ", data: "y")
         } else {
-            try await runner.regDelete(key: key, name: valueName)
+            for exe in executables {
+                try await runner.regDelete(key: key(forExecutable: exe), name: valueName)
+            }
             let reg = (try? String(contentsOf: runner.bottle.url.appending(path: "user.reg"), encoding: .utf8)) ?? ""
-            if !othersOn(userReg: reg, except: exe.lastPathComponent) {
+            if !othersOn(userReg: reg, except: executables.map(\.lastPathComponent)) {
                 try? await runner.regDelete(key: builder, name: valueName)
             }
         }

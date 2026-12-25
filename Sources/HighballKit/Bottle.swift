@@ -188,7 +188,7 @@ public enum Renderer: String, Codable, CaseIterable, Sendable {
     }
 
     /// The macOS major version a mode needs, where it needs more than Highball itself (macOS 14).
-    /// Every DXMT build Highball has shipped, from the Wine 10 r19 engine to Wine 11 r35, carries a
+    /// Every DXMT build Highball has shipped, from the Wine 10 r19 engine to Wine 11 r37, carries a
     /// built-in shader library compiled for macOS 15 (Metal language 3.2) next to its macOS 14 one,
     /// and on macOS 14 Metal refuses those shaders ("language version 3.2 which is incompatible with
     /// this OS", cs_clear_buffer_uint), so games drew nothing but the cursor (highball#584, Palia on

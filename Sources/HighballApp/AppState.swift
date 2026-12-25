@@ -4,8 +4,8 @@ import HighballKit
 import Observation
 import os
 
-/// The three Settings tabs, so a deep link can select one.
-enum SettingsTab: Hashable { case environments, engine, troubleshooting }
+/// The Settings tabs, so a deep link can select one.
+enum SettingsTab: Hashable { case general, environments, engine, troubleshooting }
 
 /// A cloud-save conflict: this Mac's saves and the cloud's both changed since the last sync, so
 /// nothing moved and the player picks which copy wins (GOGSaves, EpicSaves).
@@ -35,7 +35,7 @@ final class AppState {
     var selectedBottle: String?
     /// Which Settings tab to show. A deep link (the library's "Open Troubleshooting") sets it
     /// before opening the window; the TabView binds its selection to it.
-    var settingsTab: SettingsTab = .environments
+    var settingsTab: SettingsTab = .general
     var gamesByBottle: [String: [SteamGame]] = [:]
     /// The library can look empty while its first store scans are still running. Keep the
     /// connect/install empty state out of view until those scans have had a chance to populate it.
@@ -218,8 +218,10 @@ final class AppState {
         // A game that came up in a corner of the screen, with the mouse landing away from what it
         // draws, is not asking for another graphics mode: it asked for a fullscreen size the Mac
         // did not switch to, and every mode behaves the same (highball#67, #103). The log says
-        // which of the two happened, so offer the fix that matches rather than a mode to try.
-        if displayModeEmulation(for: item) == false, let log = lastLaunchLog(for: item),
+        // which of the two happened, so offer the fix that matches rather than a mode to try. A box
+        // partly on counts too: the log shows the program that asked did not have the value, as
+        // the old switch left Bannerlord, its Digital Companion alone (highball#963).
+        if let emulated = displayModeEmulation(for: item), emulated != .on, let log = lastLaunchLog(for: item),
            DisplayModeEmulation.looksUnswitched(log: log) {
             modesetTrial = ModesetTrial(itemID: item.id, title: item.title)
             return
@@ -687,14 +689,16 @@ final class AppState {
         }
         guard let bottleName = item.bottleName,
               let found = bottles.first(where: { $0.name == bottleName }) else { return }
+        // A Dock shortcut can bypass the game page. Let the right Steam finish the update
+        // before applying a fix, restarting its client or recording a play.
+        if item.needsSteamUpdate { showSteam(in: found); return }
         var bottle = found
         // A recipe whose engine needs a newer macOS than this Mac runs, on every revision the app ships (the arm64 line
         // needs macOS 26.5, the D3DMetal 4 revisions macOS 27): say so before any question or download. Until 0.10.21
         // Play offered such an engine on any macOS and nothing stopped its install. An environment already on that
-        // engine plays as it is.
-        if let recipe = gameRecipe(for: item), let id = recipe.engine,
-           let floor = recipe.engineMacOSFloor(bundled: Self.bundledManifests),
-           !(engine(for: bottle).map { EngineManifest.isAtOrAfter(current: $0.manifest.id, wanted: id) } ?? false) {
+        // engine plays as it is (Recipe.macOSAsk).
+        if let recipe = gameRecipe(for: item),
+           let floor = recipe.macOSAsk(current: engine(for: bottle)?.manifest, bundled: Self.bundledManifests) {
             pendingMacOS = (recipe, floor, item, bottle, renderer)
             return
         }
@@ -1375,6 +1379,14 @@ final class AppState {
         engines = (try? engineStore.installedEngines()) ?? []
         lsfgShimDirs = Dictionary(engines.compactMap { e in e.resolveLsfgShimDir().map { (e.id, $0) } }, uniquingKeysWith: { a, _ in a })
         bottles = (try? bottleStore.list()) ?? []
+        let pins = Set(bottles.flatMap { bottle in
+            bottle.settings.pins.map { PlayLink.Target.pin(bottle: bottle.name, id: $0.id).libraryID }
+        })
+        if pins != shortcutPins {
+            shortcutPins = pins
+            shortcuts = shortcuts.filter { $0.key == $0.value.libraryID }
+            refreshShortcutIndex()
+        }
         damagedBottles = (try? bottleStore.damaged()) ?? []
         needsOnboarding = engines.isEmpty && homeUnavailable == nil   // an unplugged drive is not a first run
         rosettaInstalled = Self.rosettaWorks()
@@ -1580,24 +1592,36 @@ final class AppState {
     private func performMove(_ stale: Bottle, to target: InstalledEngine) async throws {
         guard var bottle = try? bottleStore.get(stale.name) else { throw HighballError.invalid("bottle '\(stale.name)' no longer exists") }
         guard bottle.settings.engineID != target.id else { return }
-        await MainActor.run { self.engineSwitchStep = .stopPrograms }
-        let source = try? engineStore.engine(bottle.settings.engineID)
+        guard bottle.settings.engineID == stale.settings.engineID else {
+            throw HighballError.invalid("the engine for '\(bottle.name)' changed during the switch")
+        }
+        let sourceID = bottle.settings.engineID
+        engineSwitchStep = .stopPrograms
+        let source = try? engineStore.engine(sourceID)
         if let source {
             let runnerOld = WineRunner(paths: paths, engine: source, bottle: bottle)
             try? runnerOld.kill()
-            try? await Task.sleep(for: .seconds(2))
+            try await Task.sleep(for: .seconds(2))
         }
-        bottle.settings.engineID = target.id
-        if !bottle.supportsDLSS(engine: target) { bottle.settings.dlssEnabled = false }
-        try bottle.save()
-        guard EngineManifest.needsPrefixRefresh(from: source?.manifest, to: target.manifest) else {
-            await MainActor.run { self.appendLog("bottle '\(bottle.name)' moved to \(target.id) (same Wine, no prefix refresh needed)") }
-            return
+
+        // The review reads the saved engine ID to determine success. Keep the target
+        // in memory until setup succeeds so a failed refresh can be retried.
+        if EngineManifest.needsPrefixRefresh(from: source?.manifest, to: target.manifest) {
+            stage = String(format: L("Refreshing bottle '%@'"), bottle.name)
+            engineSwitchStep = .windowsSetup
+            bottle.settings.engineID = target.id
+            let runner = WineRunner(paths: paths, engine: target, bottle: bottle)
+            try await BottleStore.refreshPrefix(runner: runner, bottle: bottle)
         }
-        await MainActor.run { self.stage = String(format: L("Refreshing bottle '%@'"), bottle.name); self.engineSwitchStep = .windowsSetup }
-        let runner = WineRunner(paths: paths, engine: target, bottle: bottle)
-        try await BottleStore.refreshPrefix(runner: runner, bottle: bottle)
-        await MainActor.run { self.appendLog("bottle '\(bottle.name)' moved to \(target.id)") }
+        try Task.checkCancellation()
+        var latest = try bottleStore.get(bottle.name)
+        guard latest.settings.engineID == sourceID else {
+            throw HighballError.invalid("the engine for '\(bottle.name)' changed during the switch")
+        }
+        latest.settings.engineID = target.id
+        if !latest.supportsDLSS(engine: target) { latest.settings.dlssEnabled = false }
+        try latest.save()
+        appendLog("bottle '\(bottle.name)' moved to \(target.id)")
     }
 
     /// What to put in front of the user when something throws. Interpolating an NSError dumps
@@ -1941,10 +1965,10 @@ final class AppState {
     /// Debug screenshot runs: the switch page presses its own Switch button (HB_SHOW_ENGINE_SWITCH).
     var debugStartEngineTransition = false
     /// How many other programs an environment has installed, the ones a move would carry onto the
-    /// engine too: Steam games ready to play other than the recipe's own, plus added programs.
+    /// engine too: installed Steam games other than the recipe's own, plus added programs.
     func otherProgramCount(in bottle: Bottle, besides recipe: HighballKit.Recipe) -> Int {
         let own = gameDB.byTitle.values.first { $0.id == recipe.id }?.steam_appid
-        let games = (gamesByBottle[bottle.name] ?? []).filter { $0.isReady && $0.appid != own }
+        let games = (gamesByBottle[bottle.name] ?? []).filter { $0.isInstalled && $0.appid != own }
         return games.count + bottle.settings.pins.count
     }
 
@@ -2247,16 +2271,25 @@ final class AppState {
         catch { fail(error) }
     }
 
-    /// The engines New environment offers besides the default one (EngineStore.newEnvironmentAlternatives):
-    /// none unless this install sees a line built for the other architecture.
-    var newEnvironmentEngines: [String] {
-        guard let fallback = defaultEngine else { return [] }
-        return EngineStore.newEnvironmentAlternatives(defaultArch: fallback.manifest.arch, installed: engines, known: Self.knownManifests)
+    func availableEnvironmentName(_ base: String) -> String {
+        BottleStore.freeName(BottleStore.safeName(fromTitle: base),
+                             taken: Set(bottles.map(\.name) + damagedBottles.map(\.name)))
     }
 
-    /// `engineID` is one of `newEnvironmentEngines`, nil for the default engine. One that is not
-    /// installed downloads first, with the licences accepted on installed engines.
-    func createBottle(name: String, recipeID: String?, engineID: String? = nil) {
+    /// Shared creation/switch catalog. Only the assigned engine may be added from a hidden
+    /// bundled line, so its architecture remains known without exposing other hidden engines.
+    func engineChoices(currentID: String? = nil, selectedID: String? = nil, allRevisions: Bool = false) -> [EngineChoice] {
+        let bundled = Self.bundledManifests
+        var known = Self.knownManifests
+        if let currentID, !known.contains(where: { $0.id == currentID }),
+           let current = bundled.first(where: { $0.id == currentID }) { known.append(current) }
+        return EngineStore.engineChoices(installed: engines, known: known, bundledIDs: Set(bundled.map(\.id)),
+                                         currentID: currentID, selectedID: selectedID, allRevisions: allRevisions)
+    }
+
+    /// An explicit selection applies to this environment only; nil uses the creation default.
+    /// An engine that is not installed downloads first, carrying accepted licences forward.
+    func createBottle(name: String, recipeID: String?, engineID: String? = nil, completed: @escaping () -> Void = {}) {
         guard let fallback = defaultEngine else {
             fail(HighballError.failed(L("No engine is installed yet. Reinstall Highball, or restart it to finish setup."))); return
         }
@@ -2267,6 +2300,10 @@ final class AppState {
         let download = chosen == nil ? engineID.flatMap { id in Self.knownManifests.first { $0.id == id } } : nil
         if let engineID, chosen == nil, download == nil {
             fail(HighballError.failed(String(format: L("Engine %@ is not offered by this version of Highball."), String(describing: engineID)))); return
+        }
+        let target = chosen?.manifest ?? download ?? fallback.manifest
+        guard target.runs(onMacOS: EngineManifest.currentMacOS) else {
+            fail(HighballError.failed(String(format: L("This engine requires macOS %@ or later."), target.minMacOS))); return
         }
         let accepted = Set(engines.flatMap { $0.manifest.acceptedLicenses ?? [] })
         runBusy(String(format: L("Creating the %@ environment — first boot takes about 90 seconds"), name),
@@ -2289,7 +2326,7 @@ final class AppState {
                 let notes = try await runner.apply(recipe, resolve: { Self.recipe($0) }) { line in Task { @MainActor in self.appendLog(line) } }
                 for n in notes { await MainActor.run { self.appendLog("note: \(n)") } }
             }
-            await MainActor.run { self.selectedBottle = name }
+            await MainActor.run { self.selectedBottle = bottle.name; completed() }
         }
     }
 
@@ -2391,16 +2428,145 @@ final class AppState {
         }
     }
 
-    /// Writes the game's Mac app into ~/Applications/Highball and reveals it.
+    private static let shortcutFolderKey = "shortcutFolder"
+    var shortcutFolderPath = UserDefaults.standard.string(forKey: AppState.shortcutFolderKey) {
+        didSet {
+            let defaults = UserDefaults.standard
+            var previous = defaults.stringArray(forKey: Self.previousShortcutFoldersKey) ?? []
+            if let oldValue, !previous.contains(oldValue) { previous.append(oldValue) }
+            defaults.set(previous, forKey: Self.previousShortcutFoldersKey)
+            defaults.set(shortcutFolderPath, forKey: Self.shortcutFolderKey)
+            refreshShortcutIndex()
+        }
+    }
+    private static let previousShortcutFoldersKey = "previousShortcutFolders"
+    var shortcutFolder: URL {
+        shortcutFolderPath.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? MacAppStub.folder()
+    }
+    private var shortcutFolders: [URL] {
+        let previous = UserDefaults.standard.stringArray(forKey: Self.previousShortcutFoldersKey) ?? []
+        var seen: Set<String> = []
+        return ([shortcutFolder, MacAppStub.folder()] + previous.map { URL(fileURLWithPath: $0, isDirectory: true) })
+            .filter { seen.insert($0.standardizedFileURL.path).inserted }
+    }
+    private let shortcutQueue = DispatchQueue(label: "app.highball.shortcuts", qos: .userInitiated)
+    private var shortcuts: [String: MacAppStub.Shortcut] = [:]
+    private var shortcutPins: Set<String> = []
+    private var removingShortcuts: Set<URL> = []
+
+    init() { refreshShortcutIndex() }
+
+    func refreshShortcutIndex() {
+        let folders = shortcutFolders, pins = shortcutPins
+        shortcutQueue.async {
+            let index = MacAppStub.index(in: folders, currentPins: pins)
+            DispatchQueue.main.async {
+                if self.shortcutPins == pins { self.shortcuts = index }
+            }
+        }
+    }
+
+    func chooseShortcutFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true
+        panel.directoryURL = shortcutFolder
+        panel.prompt = L("Use this folder")
+        panel.message = L("Choose where Highball creates new Mac shortcuts.")
+        if panel.runModal() == .OK, let url = panel.url { shortcutFolderPath = url.path }
+    }
+
+    func hasMacApp(libraryID: String) -> Bool {
+        guard let shortcut = shortcuts[libraryID] else { return false }
+        return !removingShortcuts.contains(shortcut.app)
+    }
+
     func makeMacApp(for item: LibraryItem) {
         guard let target = PlayLink.target(for: item) else { return }
+        writeMacApp(title: item.title, target: target,
+                    cover: coverStore.coverURL(for: item.id) ?? item.artworkTall, icon: programIcon(for: item))
+    }
+
+    private func writeMacApp(title: String, target: PlayLink.Target, cover: URL?, icon: URL? = nil) {
         let url = PlayLink.url(for: target, token: PlayLink.token(in: paths))
-        let cover = coverStore.coverURL(for: item.id) ?? item.artworkTall
-        do {
-            let app = try MacAppStub.write(title: item.title, libraryID: item.id, url: url, cover: cover, icon: programIcon(for: item))
-            appendLog("made \(app.lastPathComponent) in ~/Applications/Highball")
-            NSWorkspace.shared.activateFileViewerSelecting([app])
-        } catch { fail(error) }
+        let folder = shortcutFolder, others = Array(shortcutFolders.dropFirst()), pins = shortcutPins
+        shortcutQueue.async {
+            do {
+                let app = try MacAppStub.write(title: title, libraryID: target.libraryID, url: url, cover: cover,
+                                               icon: icon, in: folder, otherFolders: others, currentPins: pins)
+                DispatchQueue.main.async {
+                    self.refreshShortcutIndex()
+                    self.appendLog("made shortcut at \(app.path)")
+                    NSWorkspace.shared.activateFileViewerSelecting([app])
+                }
+            } catch { DispatchQueue.main.async { self.fail(error) } }
+        }
+    }
+
+    @objc private func showManualSaveCopies() {
+        NSWorkspace.shared.open(SaveBackups(root: paths.saveBackups).manualFolder)
+    }
+
+    func copyGameSaves(for item: LibraryItem, in bottle: Bottle) {
+        guard !busy, !runningSessions.contains(where: { $0.libraryID == item.id }) else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true; panel.canChooseFiles = false
+        panel.prompt = L("Copy saves")
+        panel.message = String(format: L("Choose the folder that contains %@’s saves. Quit the game before copying."), item.title)
+        let backups = SaveBackups(root: paths.saveBackups)
+        let usersInBottle = UserFolders.userDirectories(driveC: bottle.driveC)
+        panel.directoryURL = usersInBottle.lazy.flatMap { user in
+            EnvironmentSaves.folders.map { user.appending(path: $0, directoryHint: .isDirectory) }
+        }.first { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true } ?? bottle.driveC
+        if FileManager.default.fileExists(atPath: backups.manualFolder.path) {
+            let showCopies = NSButton(title: L("Show saved copies in Finder"), target: self, action: #selector(showManualSaveCopies))
+            showCopies.sizeToFit()
+            panel.accessoryView = showCopies
+            panel.isAccessoryViewDisclosed = true
+        }
+        guard panel.runModal() == .OK, let source = panel.url,
+              !runningSessions.contains(where: { $0.libraryID == item.id }) else { return }
+
+        let candidate = source.resolvingSymlinksInPath().standardizedFileURL.path
+        let driveC = bottle.driveC.resolvingSymlinksInPath().standardizedFileURL.path
+        let users = driveC + "/users"
+        let isTooBroad = candidate == "/" || candidate == users || users.hasPrefix(candidate + "/")
+            || usersInBottle.contains {
+                $0.resolvingSymlinksInPath().standardizedFileURL.path == candidate
+            }
+        do { try backups.validateManualSource(source) } catch { fail(error); return }
+        guard !isTooBroad else {
+            fail(HighballError.failed(L("Choose the game's save folder, not an entire drive or Windows user folder.")))
+            return
+        }
+
+        runBusy(String(format: L("Copying saves for %@"), item.title), stop: .cancelTask(label: L("Stop"))) {
+            async let scan = backups.prepareGameSaveCopy(from: source)
+            let plan = try await scan
+            try Task.checkCancellation()
+            let skipped = String(format: L("Links to folders, missing files or files outside the selected folder will be skipped: %lld."), Int64(plan.skippedLinks))
+            guard !plan.isEmpty else {
+                let empty = L("The selected folder has no files to copy.")
+                throw HighballError.failed(plan.skippedLinks == 0 ? empty : empty + " " + skipped)
+            }
+            if plan.needsConfirmation {
+                let size = ByteCountFormatter.string(fromByteCount: plan.bytes, countStyle: .file)
+                let alert = NSAlert()
+                alert.messageText = String(format: L("Copy %@ from %@?"), size, source.lastPathComponent)
+                alert.informativeText = L("Saved copies stay on this Mac until you delete them in Finder.")
+                if plan.skippedLinks > 0 { alert.informativeText += " " + skipped }
+                alert.addButton(withTitle: L("Cancel"))
+                alert.addButton(withTitle: L("Copy saves"))
+                guard alert.runModal() == .alertSecondButtonReturn else { throw CancellationError() }
+            }
+            guard !self.runningSessions.contains(where: { $0.libraryID == item.id }) else { throw CancellationError() }
+            async let copying = backups.copyGameSaves(plan, title: item.title)
+            guard let copy = try await copying else { throw HighballError.failed(L("The selected folder has no files to copy.")) }
+            self.appendLog("copied saves for \(item.title) to \(copy.path)")
+            self.busyDoneOverride = DoneState(title: L("Save copy created"), ctaTitle: L("Show in Finder"), cta: {
+                NSWorkspace.shared.activateFileViewerSelecting([copy])
+            })
+            NSWorkspace.shared.activateFileViewerSelecting([copy])
+        }
     }
 
     /// The program an item runs: the largest .exe in a Steam or Epic game's folder, a pin's own.
@@ -2417,6 +2583,29 @@ final class AppState {
     private func forgetProgramExecutables() {
         executableCache.removeAll()
         executableMisses.removeAll()
+        programsCache.removeAll()
+    }
+
+    /// The programs a per-program setting (Display mode) is written for. For a Steam game: what
+    /// the environment's Steam starts for it, the programs beside that, then the largest program
+    /// found above (GamePrograms, highball#963); for the rest, that program alone. Steam's
+    /// app database is read once per item and the answer kept as long as the program's.
+    private var programsCache: [String: (write: [URL], read: [URL])] = [:]
+    func programExecutables(for item: LibraryItem) -> [URL] { gamePrograms(for: item).write }
+    /// The ones the switch reads its state from (GamePrograms.statePrograms): the first of those
+    /// and the largest program.
+    private func gamePrograms(for item: LibraryItem) -> (write: [URL], read: [URL]) {
+        if let hit = programsCache[item.id] { return hit }
+        let guess = programExecutable(for: item)
+        var write = guess.map { [$0] } ?? []
+        if item.source == .steam, let appID = item.steamAppID, let folder = programFolder(for: item),
+           let bottle = bottles.first(where: { $0.name == item.bottleName }), let root = SteamLibrary.steamRoot(of: bottle) {
+            let launch = (try? SteamAppInfo.read(steamRoot: root, only: [appID]))?[appID]?.windowsLaunchExecutables ?? []
+            write = GamePrograms.programs(in: folder, launchExecutables: launch, guess: guess)
+        }
+        let found = (write: write, read: GamePrograms.statePrograms(write, guess: guess))
+        if !write.isEmpty || programFolder(for: item) != nil { programsCache[item.id] = found }
+        return found
     }
     func programExecutable(for item: LibraryItem) -> URL? {
         if let hit = executableCache[item.id] { return hit }
@@ -2482,44 +2671,65 @@ final class AppState {
     /// registry is the state, `registryVersion` makes views re-read it after a write.
     private(set) var registryVersion = 0
     /// user.reg is a megabyte in a used bottle; keep the answer until the file changes.
-    private var displayModeCache: [String: (modified: Date, on: Bool)] = [:]
+    private var displayModeCache: [String: (modified: Date, state: DisplayModeEmulation.State)] = [:]
     func displayModeEmulation(in bottle: Bottle, executable exe: URL) -> Bool {
+        displayModeState(in: bottle, executables: [exe], reading: [exe]) == .on
+    }
+    /// For a game's programs: written together (programExecutables), read from the ones
+    /// GamePrograms.statePrograms names.
+    private func displayModeState(in bottle: Bottle, executables: [URL], reading: [URL]) -> DisplayModeEmulation.State {
         _ = registryVersion
-        let reg = bottle.url.appending(path: "user.reg")
-        let modified = (try? reg.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-        let key = bottle.name + "|" + exe.lastPathComponent
+        let modified = Self.userRegModified(bottle)
+        let key = Self.displayModeKey(bottle, executables)
         // A write made while the environment runs sits in Wine's server until it saves user.reg,
         // seconds later or at exit, so the file still says off and the box sprang back
         // unchecked (highball-db#350: "it doesn't let me check the box"). What was just written
         // stands until the file is newer than the write.
-        if let written = displayModeWritten[key], written.at > modified { return written.on }
-        if let hit = displayModeCache[key], hit.modified == modified { return hit.on }
-        let on = DisplayModeEmulation.isOn(in: bottle, executable: exe)
-        displayModeCache[key] = (modified, on)
-        return on
+        if let written = displayModeWritten[key], written.at > modified { return written.on ? .on : .off }
+        let cacheKey = key + "#" + reading.map(\.lastPathComponent).joined(separator: "|")
+        if let hit = displayModeCache[cacheKey], hit.modified == modified { return hit.state }
+        let state = DisplayModeEmulation.state(in: bottle, executables: reading)
+        displayModeCache[cacheKey] = (modified, state)
+        return state
     }
-    func displayModeEmulation(for item: LibraryItem) -> Bool? {
-        guard let bottleName = item.bottleName, let bottle = bottles.first(where: { $0.name == bottleName }),
-              let exe = programExecutable(for: item) else { return nil }
-        return displayModeEmulation(in: bottle, executable: exe)
+    private static func displayModeKey(_ bottle: Bottle, _ executables: [URL]) -> String {
+        bottle.name + "|" + executables.map(\.lastPathComponent).joined(separator: "|")
+    }
+    private static func userRegModified(_ bottle: Bottle) -> Date {
+        let reg = bottle.url.appending(path: "user.reg")
+        return (try? reg.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+    }
+    /// What the game's box shows: on, off, or partly on when only some of the programs it reads
+    /// have the value (DisplayModeEmulation.State). Nil when the game has no program to set.
+    func displayModeEmulation(for item: LibraryItem) -> DisplayModeEmulation.State? {
+        guard let bottleName = item.bottleName, let bottle = bottles.first(where: { $0.name == bottleName }) else { return nil }
+        let programs = gamePrograms(for: item)
+        return programs.write.isEmpty ? nil : displayModeState(in: bottle, executables: programs.write, reading: programs.read)
     }
     @ObservationIgnored private var displayModeWritten: [String: (on: Bool, at: Date)] = [:]
     func setDisplayModeEmulation(_ on: Bool, in bottle: Bottle, executable exe: URL) {
-        guard let engine = engine(for: bottle) else { return }
-        let key = bottle.name + "|" + exe.lastPathComponent
+        setDisplayModeEmulation(on, in: bottle, executables: [exe])
+    }
+    func setDisplayModeEmulation(_ on: Bool, in bottle: Bottle, executables: [URL]) {
+        guard let engine = engine(for: bottle), !executables.isEmpty else { return }
+        let key = Self.displayModeKey(bottle, executables)
+        // The game page's box hands each click to both of its sources (GameDetailView), so the
+        // same value asked again while the write for it still stands is that click, not a new one.
+        if let written = displayModeWritten[key], written.on == on, written.at > Self.userRegModified(bottle) { return }
+        let names = executables.map(\.lastPathComponent).joined(separator: ", ")
         displayModeWritten[key] = (on, Date())
         registryVersion += 1
         Task { @MainActor in
             let runner = WineRunner(paths: paths, engine: engine, bottle: bottle)
             do {
-                try await DisplayModeEmulation.set(on, in: runner, executable: exe)
+                try await DisplayModeEmulation.set(on, in: runner, executables: executables)
                 // Wine builds the list of display modes when the environment starts, so the
                 // emulated ones appear only after a restart. Nothing is stopped under a game.
                 if !sessionRuns(in: bottle) {
                     Task.detached { try? runner.kill() }
-                    appendLog("\(exe.lastPathComponent): emulated display mode changes \(on ? "on" : "off") in \(bottle.name); stopped the environment's background processes so its next start lists the modes.")
+                    appendLog("\(names): emulated display mode changes \(on ? "on" : "off") in \(bottle.name); stopped the environment's background processes so its next start lists the modes.")
                 } else {
-                    appendLog("\(exe.lastPathComponent): emulated display mode changes \(on ? "on" : "off") in \(bottle.name); applies once the game running there has quit and the environment restarts.")
+                    appendLog("\(names): emulated display mode changes \(on ? "on" : "off") in \(bottle.name); applies once the game running there has quit and the environment restarts.")
                 }
             } catch {
                 displayModeWritten[key] = nil
@@ -2529,9 +2739,8 @@ final class AppState {
         }
     }
     func setDisplayModeEmulation(_ on: Bool, for item: LibraryItem) {
-        guard let bottleName = item.bottleName, let bottle = bottles.first(where: { $0.name == bottleName }),
-              let exe = programExecutable(for: item) else { return }
-        setDisplayModeEmulation(on, in: bottle, executable: exe)
+        guard let bottleName = item.bottleName, let bottle = bottles.first(where: { $0.name == bottleName }) else { return }
+        setDisplayModeEmulation(on, in: bottle, executables: programExecutables(for: item))
     }
 
     private var legacyWindowBottles: Set<String> = []
@@ -2607,21 +2816,30 @@ final class AppState {
     /// A Mac app for a launcher (Steam, Epic, …) that opens it, installing it first if needed
     /// (issue #53). Highball's own icon stands in for a cover.
     func makeMacApp(forLauncher id: String, short: String) {
-        let url = PlayLink.url(for: .launcher(id: id), token: PlayLink.token(in: paths))
         let icon = Bundle.main.url(forResource: "AppIcon", withExtension: "png")
-        do {
-            let app = try MacAppStub.write(title: short, libraryID: "launcher:\(id)", url: url, cover: icon)
-            appendLog("made \(app.lastPathComponent) in ~/Applications/Highball")
-            NSWorkspace.shared.activateFileViewerSelecting([app])
-        } catch { fail(error) }
+        writeMacApp(title: short, target: .launcher(id: id), cover: icon)
     }
 
     /// Trashes the Mac app for a game or a launcher (issue #97).
-    func removeMacApp(title: String) {
-        do {
-            try MacAppStub.remove(for: title)
-            appendLog("removed the Mac app for \(title) from ~/Applications/Highball")
-        } catch { fail(error) }
+    func removeMacApp(libraryID: String) {
+        guard let shortcut = shortcuts[libraryID], removingShortcuts.insert(shortcut.app).inserted else { return }
+        shortcutQueue.async {
+            do {
+                let removed = try MacAppStub.remove(libraryID: shortcut.libraryID, at: shortcut.app)
+                DispatchQueue.main.async {
+                    self.shortcuts = self.shortcuts.filter { $0.value.app != shortcut.app }
+                    self.removingShortcuts.remove(shortcut.app)
+                    if removed { self.appendLog("removed shortcut at \(shortcut.app.path)") }
+                    self.refreshShortcutIndex()
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.removingShortcuts.remove(shortcut.app)
+                    self.refreshShortcutIndex()
+                    self.fail(error)
+                }
+            }
+        }
     }
 
     /// Opens Wine's Add/Remove Programs in the environment, the way to uninstall a Windows
@@ -3721,8 +3939,7 @@ final class AppState {
     /// was taken too and it describes the same engine.
     private func manifestForReinstall(_ id: String) -> EngineManifest? {
         if let m = try? EngineManifest.load(from: paths.engine(id).appending(path: "manifest.json")) { return m }
-        guard let url = Self.bundledManifest, let bundled = try? EngineManifest.load(from: url), bundled.id == id else { return nil }
-        return bundled
+        return Self.bundledManifests.first { $0.id == id }
     }
 
     func repairBottle(_ bottle: Bottle) {
@@ -5618,7 +5835,7 @@ final class AppState {
             guard let appID = item.steamAppID,
                   let root = (bottles.first { $0.name == item.bottleName } ?? defaultBottle).flatMap(SteamLibrary.steamRoot(of:)) else { return nil }
             estimate = await Task.detached { () -> DownloadEstimate? in
-                guard let app = (try? SteamAppInfo.read(root.appending(path: "appcache/appinfo.vdf"), only: [appID]))?[appID] else { return nil }
+                guard let app = (try? SteamAppInfo.read(steamRoot: root, only: [appID]))?[appID] else { return nil }
                 return SteamDownloadSize.estimate(appID: appID, app: app, packages: SteamPackageInfo.read(steamRoot: root), mac: mac)
             }.value
         default:
@@ -6172,10 +6389,10 @@ final class AppState {
         }
     }
 
-    /// The programs an environment has, by name, for the switch page: Steam games ready to play,
+    /// The programs an environment has, by name, for the switch page: installed Steam games,
     /// then the programs added by hand.
     func programNames(in bottle: Bottle) -> [String] {
-        let games = (gamesByBottle[bottle.name] ?? []).filter(\.isReady).map(\.name)
+        let games = (gamesByBottle[bottle.name] ?? []).filter(\.isInstalled).map(\.name)
         return games + bottle.settings.pins.map(\.name)
     }
 
@@ -6188,6 +6405,7 @@ final class AppState {
         return EngineStore.sameArch(current: arch, target: target.arch)
     }
 
+    /// The compact picker on game pages keeps its compatible-engine menu.
     func offeredEngines(for bottle: Bottle) -> [EngineStore.OfferedEngine] {
         EngineStore.offeredEngines(installed: engines, known: Self.knownManifests, current: bottle.settings.engineID,
                                    allRevisions: UserDefaults.standard.bool(forKey: EngineStore.showOlderRevisionsKey))
@@ -6201,6 +6419,10 @@ final class AppState {
            !canMove(bottle, to: target) {
             appendLog("\(bottle.name) stays on \(bottle.settings.engineID): \(id) is built for another architecture, and an environment does not move between the two")
             return
+        }
+        if let target = engines.first(where: { $0.id == id })?.manifest ?? Self.knownManifests.first(where: { $0.id == id }),
+           !target.runs(onMacOS: EngineManifest.currentMacOS) {
+            fail(HighballError.failed(String(format: L("This engine requires macOS %@ or later."), target.minMacOS))); return
         }
         if let installed = engines.first(where: { $0.id == id }) { moveBottle(bottle, to: installed, done: done); return }
         guard let manifest = Self.knownManifests.first(where: { $0.id == id }) else { return }
