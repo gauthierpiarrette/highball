@@ -160,10 +160,9 @@ public enum ProcessTable {
         return SyncMode(environment: env)
     }
 
-    /// The environment a running wineserver was started with, nil when none runs. Wine's
-    /// `services.exe` and every Windows service it starts inherit exactly this environment,
-    /// however the service was later asked for, because the prefix boots them once from the
-    /// first process that started the server.
+    /// The environment a running wineserver was started with, nil when none runs.
+    /// The first client supplies the Windows services' environment. The server's
+    /// matches it apart from the server-only Steam loopback library.
     public static func liveServerEnvironment(forPrefix prefix: URL) -> [String: String]? {
         guard let pid = liveServer(forPrefix: prefix) else { return nil }
         return commandLineAndEnvironment(of: pid)?.environment

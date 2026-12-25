@@ -1,42 +1,40 @@
 import Foundation
 
-/// On macOS 27.3 Wine 10 can report a local port of zero for Steam's connection
-/// to steamwebhelper. Steam then rejects its own web UI (0x3008, highball#953).
+/// Wine can cache port zero for the connection to steamwebhelper. Steam then
+/// rejects its own web UI (0x3008, highball#953). Only wineserver calls connect.
 enum SteamLoopback {
-    /// With the CLI symlink, Bundle.main points at the link's directory. Look
-    /// inside the app the link resolves to, never beside an unbundled CLI.
-    static func bundledLibrary(executable: URL?) -> URL? {
-        guard let binary = executable?.resolvingSymlinksInPath(),
-              binary.path.hasSuffix(".app/Contents/MacOS/Highball") else { return nil }
-        return binary.deletingLastPathComponent().deletingLastPathComponent()
-            .appending(path: "Frameworks/libhbsteamloopback.dylib")
+    static let libraryName = "libhbsteamloopback.dylib"
+
+    /// Wine's services inherit the first client's libraries. The server can
+    /// have the extra helper even when the next launch is not Steam.
+    static func clientLibraries(_ value: String?) -> [Substring] {
+        (value ?? "").split(separator: ":").filter { $0 != libraryName && !$0.hasSuffix("/" + libraryName) }
     }
 
-    /// The server alone needs the workaround. Using Bottle.environment for this
-    /// would load it into Steam and every game the client launches as well.
-    static func serverEnvironment(_ client: [String: String], program: String, engineID: String,
-                                  os: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion,
-                                  library: URL? = bundledLibrary(executable: Bundle.main.executableURL)) -> [String: String]? {
-        guard os.majorVersion == 27, os.minorVersion == 3,
-              WineRunner.isSteamExecutable(program),
-              EngineManifest.line(of: engineID) == "x64-sikarugir10.0_6",
-              client["HB_STEAM_LOOPBACK"] != "0",
-              let library, FileManager.default.isReadableFile(atPath: library.path) else { return nil }
+    static func serverEnvironment(_ client: [String: String], library: URL) -> [String: String] {
         var server = client
-        let inserted = (client["DYLD_INSERT_LIBRARIES"] ?? "").split(separator: ":").map(String.init)
-        server["DYLD_INSERT_LIBRARIES"] = ([library.path] + inserted.filter { $0 != library.path }).joined(separator: ":")
+        let inserted = clientLibraries(client["DYLD_INSERT_LIBRARIES"])
+        server["DYLD_INSERT_LIBRARIES"] = ([library.path] + inserted.map(String.init)).joined(separator: ":")
         return server
     }
 
     /// Start the same daemon Wine would spawn on a cold launch. Its parent
     /// exits when the server is ready. A pipe would stay open for its lifetime.
-    static func startServer(_ binary: URL, environment: [String: String]) -> Bool {
+    static func startServer(_ binary: URL, environment: [String: String], log: FileHandle) -> Bool {
+        // Finder launches with a soft limit of 256. Normally Wine's loader
+        // raises it before spawning the server, which Steam can take past 256.
+        var limit = rlimit()
+        guard getrlimit(RLIMIT_NOFILE, &limit) == 0 else { return false }
+        if limit.rlim_cur < limit.rlim_max {
+            limit.rlim_cur = limit.rlim_max
+            guard setrlimit(RLIMIT_NOFILE, &limit) == 0 else { return false }
+        }
         let server = Process()
         server.executableURL = binary
         server.environment = environment
         server.standardInput = FileHandle.nullDevice
         server.standardOutput = FileHandle.nullDevice
-        server.standardError = FileHandle.nullDevice
+        server.standardError = log
         let exited = DispatchSemaphore(value: 0)
         server.terminationHandler = { _ in exited.signal() }
         do { try server.run() } catch { return false }

@@ -421,7 +421,7 @@ struct Run: AsyncParsableCommand {
         let launchArguments = (pin?.arguments ?? []) + arguments
         let steamAppID: Int? = {
             let target = pin?.path ?? program
-            guard target.lowercased() == "steam.exe" || WineRunner.isSteamExecutable(target),
+            guard WineRunner.isSteamExecutable(target),
                   let i = launchArguments.firstIndex(of: "-applaunch"), i + 1 < launchArguments.count else { return nil }
             return Int(launchArguments[i + 1])
         }()

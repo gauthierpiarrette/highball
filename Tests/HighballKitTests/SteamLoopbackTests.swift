@@ -2,63 +2,89 @@ import XCTest
 @testable import HighballKit
 
 final class SteamLoopbackTests: XCTestCase {
-    private let engine = "x64-sikarugir10.0_6-r31"
-    private let os = OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 1)
-    private let library = URL(fileURLWithPath: #filePath)
-
-    func testCLISymlinkUsesTheEnclosingApp() throws {
-        let fm = FileManager.default
-        let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
-        let contents = root.appending(path: "Highball.app/Contents")
-        let executable = contents.appending(path: "MacOS/Highball")
-        let link = root.appending(path: "highball")
-        try fm.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: root) }
-        try Data().write(to: executable)
-        try fm.createSymbolicLink(at: link, withDestinationURL: executable)
-        let expected = contents.resolvingSymlinksInPath().appending(path: "Frameworks/libhbsteamloopback.dylib")
-        XCTAssertEqual(SteamLoopback.bundledLibrary(executable: link)?.path, expected.path)
-        XCTAssertEqual(SteamLoopback.bundledLibrary(executable: executable)?.path, expected.path)
-        XCTAssertNil(SteamLoopback.bundledLibrary(executable: library))
-    }
-
-    func testOnlyTheServerGetsTheExtraLibrary() throws {
+    func testOnlyTheServerGetsTheExtraLibrary() {
+        let library = URL(fileURLWithPath: "/engine/frameworks/libhbsteamloopback.dylib")
         let client = ["DYLD_INSERT_LIBRARIES": "/audio.dylib:/other.dylib", "WINEMSYNC": "1", "WINEPREFIX": "/games"]
-        let server = try XCTUnwrap(SteamLoopback.serverEnvironment(client, program: #"C:\Steam\Steam.exe"#,
-                                                                   engineID: engine, os: os, library: library))
+        let server = SteamLoopback.serverEnvironment(client, library: library)
         XCTAssertEqual(server["DYLD_INSERT_LIBRARIES"], "\(library.path):/audio.dylib:/other.dylib")
         XCTAssertEqual(server["WINEMSYNC"], "1")
         XCTAssertEqual(server["WINEPREFIX"], "/games")
         XCTAssertEqual(client["DYLD_INSERT_LIBRARIES"], "/audio.dylib:/other.dylib")
-        let wanted = try XCTUnwrap(SteamLoopback.serverEnvironment(client, program: "steam.exe",
-                                                                   engineID: engine, os: os, library: library))
-        XCTAssertNil(SteamRestart.reason(live: server, wanted: wanted, wantedRenderer: "dxmt"))
-        XCTAssertNotNil(SteamRestart.reason(live: client, wanted: wanted, wantedRenderer: "dxmt"))
+        XCTAssertEqual(SteamLoopback.serverEnvironment(server, library: library), server)
     }
 
-    func testOnlySteamOnTheAffectedEngineAndMacOS() {
-        func server(_ program: String, _ engineID: String, _ version: OperatingSystemVersion) -> [String: String]? {
-            SteamLoopback.serverEnvironment([:], program: program, engineID: engineID, os: version, library: library)
+    func testRestartIgnoresOnlyTheServerLibraryInEitherDirection() {
+        let key = "DYLD_INSERT_LIBRARIES"
+        let helper = "/engine/frameworks/libhbsteamloopback.dylib"
+        let audio = "/engine/frameworks/libhbaudiobuf.dylib"
+        let client = [key: audio]
+        var server = [key: "\(helper):\(audio)"]
+        server[SteamRestart.customEnvironmentKeysMarker] = SteamRestart.encodeCustomEnvironmentKeys([key], in: server)
+        XCTAssertNil(SteamRestart.reason(live: server, wanted: client, wantedRenderer: "dxmt"))
+        XCTAssertNil(SteamRestart.reason(live: client, wanted: server, wantedRenderer: "dxmt", custom: [key]))
+        XCTAssertNil(SteamRestart.reason(live: [key: helper], wanted: [:], wantedRenderer: "dxmt"))
+        XCTAssertNil(SteamRestart.reason(live: ["HB_STEAM_LOOPBACK": "0"], wanted: [:], wantedRenderer: "dxmt",
+                                         custom: ["HB_STEAM_LOOPBACK"]))
+        XCTAssertNotNil(SteamRestart.reason(live: server, wanted: [:], wantedRenderer: "dxmt"))
+        XCTAssertNotNil(SteamRestart.reason(live: [key: helper + ".other"], wanted: [:], wantedRenderer: "dxmt"))
+    }
+
+    func testLateServerErrorDoesNotOverwriteTheExitLine() throws {
+        let log = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try Data().write(to: log)
+        defer { try? FileManager.default.removeItem(at: log) }
+        let server = try WineRunner.appendHandle(for: log)
+        let footer = try WineRunner.appendHandle(for: log)
+        defer { try? server.close(); try? footer.close() }
+        try server.write(contentsOf: Data("starting\n".utf8))
+        try footer.write(contentsOf: Data("# exit=0\n".utf8))
+        try server.write(contentsOf: Data("late error\n".utf8))
+        XCTAssertEqual(try String(contentsOf: log, encoding: .utf8), "starting\n# exit=0\nlate error\n")
+    }
+
+    func testSteamStartsTheServerOnlyWhenTheEngineShipsTheFixAndTheBottleAllowsIt() async throws {
+        let fm = FileManager.default
+        let paths = HighballPaths(home: fm.temporaryDirectory.appending(path: UUID().uuidString))
+        defer { try? fm.removeItem(at: paths.home) }
+        let manifest = EngineManifest(id: "test", displayName: "Test", arch: "x86_64", minMacOS: "14.0", components: [:])
+        let engine = InstalledEngine(manifest: manifest, root: paths.engine(manifest.id))
+        let bottle = Bottle(url: paths.bottle("test"), settings: BottleSettings(name: "test", engineID: engine.id))
+        let runner = WineRunner(paths: paths, engine: engine, bottle: bottle)
+        for dir in [bottle.driveC, engine.frameworksDir, engine.wineBinary.deletingLastPathComponent()] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
-        XCTAssertEqual(server("/games/steam.exe", "x64-sikarugir10.0_6-r30", os)?["DYLD_INSERT_LIBRARIES"], library.path)
-        XCTAssertNil(server("steamwebhelper.exe", engine, os))
-        XCTAssertNil(server("notsteam.exe", engine, os))
-        XCTAssertNil(server("cs2.exe", engine, os))
-        XCTAssertNil(server("steam.exe", "x64-crossover26.3-r31", os))
-        XCTAssertNil(server("steam.exe", engine, .init(majorVersion: 27, minorVersion: 2, patchVersion: 0)))
-        XCTAssertNil(server("steam.exe", engine, .init(majorVersion: 27, minorVersion: 4, patchVersion: 0)))
-    }
+        try fm.createSymbolicLink(at: engine.wineBinary, withDestinationURL: URL(fileURLWithPath: "/usr/bin/true"))
+        // Stand in for wineserver so we can check what it inherited, through the launch log.
+        let script = """
+        #!/bin/sh
+        echo "server soft=$(ulimit -Sn) hard=$(ulimit -Hn)" >&2
+        test "$(ulimit -Sn)" = "$(ulimit -Hn)"
+        """
+        try script.write(to: engine.wineserverBinary, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: engine.wineserverBinary.path)
+        func launch(_ program: String, extra: [String: String] = [:]) async throws -> String {
+            let result = try await runner.run([program], renderer: .wined3d, extraEnvironment: extra)
+            return try String(contentsOf: result.log, encoding: .utf8)
+        }
 
-    func testOptOutAndMissingHelperLeaveWineAlone() {
-        XCTAssertNil(SteamLoopback.serverEnvironment(["HB_STEAM_LOOPBACK": "0"], program: "steam.exe",
-                                                     engineID: engine, os: os, library: library))
-        XCTAssertNil(SteamLoopback.serverEnvironment([:], program: "steam.exe", engineID: engine,
-                                                     os: os, library: library.appending(path: "missing")))
+        let missing = try await launch("steam.exe")
+        XCTAssertFalse(missing.contains("loopback fix"))
+        let lib = engine.frameworksDir.appending(path: "libhbsteamloopback.dylib")
+        try Data().write(to: lib)
+        XCTAssertEqual(engine.steamLoopbackLibrary, lib)
+        XCTAssertNil(try bottle.environment(engine: engine, renderer: .wined3d)["DYLD_INSERT_LIBRARIES"])
+        let disabled = try await launch("steam.exe", extra: ["HB_STEAM_LOOPBACK": "0"])
+        let other = try await launch("steamwebhelper.exe")
+        XCTAssertFalse(disabled.contains("loopback fix"))
+        XCTAssertFalse(other.contains("loopback fix"))
+        let enabled = try await launch("Steam.exe")
+        XCTAssertTrue(enabled.contains("server soft="), enabled)
+        XCTAssertTrue(enabled.contains("started wineserver with the Steam loopback fix"), enabled)
     }
 
     func testServerStartupFailureFallsBackToWine() {
-        XCTAssertFalse(SteamLoopback.startServer(library.appending(path: "missing"), environment: [:]))
-        XCTAssertFalse(SteamLoopback.startServer(URL(fileURLWithPath: "/usr/bin/false"), environment: [:]))
-        XCTAssertTrue(SteamLoopback.startServer(URL(fileURLWithPath: "/usr/bin/true"), environment: [:]))
+        let missing = URL(fileURLWithPath: #filePath).appending(path: "missing")
+        XCTAssertFalse(SteamLoopback.startServer(missing, environment: [:], log: .nullDevice))
+        XCTAssertFalse(SteamLoopback.startServer(URL(fileURLWithPath: "/usr/bin/false"), environment: [:], log: .nullDevice))
     }
 }

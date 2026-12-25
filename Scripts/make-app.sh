@@ -41,10 +41,6 @@ fi
 SPARKLE_FW=$(ls -d .build/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-*/Sparkle.framework | head -1)
 cp -R "$SPARKLE_FW" "$APP/Contents/Frameworks/"
 
-# Sikarugir's x86_64 wineserver only (SteamLoopback.swift, highball#953).
-LOOPBACK="$APP/Contents/Frameworks/libhbsteamloopback.dylib"
-clang -arch x86_64 -dynamiclib -O2 -mmacosx-version-min=14.0 -o "$LOOPBACK" spike/steam-loopback/loopback.c
-
 # Highball's signed Wine loader for the arm64 engines (WineLoaderHelper.swift, private/notes/
 # rosetta-transition-plan.md): a helper bundle, app.highball.WineLoader, whose one binary is built
 # from spike/wineloader. Apple's cross-architecture entitlement is restricted, so the bundle carries
@@ -253,7 +249,6 @@ if [ -n "$IDENTITY" ]; then
   codesign --force --options runtime --timestamp -s "$IDENTITY" "$APP/Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate"
   codesign --force --options runtime --timestamp -s "$IDENTITY" "$APP/Contents/Frameworks/Sparkle.framework/Versions/B/Updater.app"
   codesign --force --options runtime --timestamp -s "$IDENTITY" "$APP/Contents/Frameworks/Sparkle.framework"
-  codesign --force --options runtime --timestamp -s "$IDENTITY" "$LOOPBACK"
   # Bundled command-line tools are Mach-O executables too: notarization rejects them unsigned
   # (cabextract, 2026-09-14: "not signed with a valid Developer ID", no hardened runtime).
   for tool in "$APP"/Contents/Resources/tools/*; do

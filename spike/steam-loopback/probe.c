@@ -1,8 +1,8 @@
 // Check Wine's TCP table without a Steam account. Build in a scratch directory:
 // x86_64-w64-mingw32-gcc probe.c -o steam.exe -lws2_32 -liphlpapi
-// Use an empty test bottle and the bundled CLI: highball run Probe /path/to/steam.exe --verbose
-// The name exercises the Steam launch path. Compare cold runs with HB_STEAM_LOOPBACK=0
-// and without it. Never put this probe in an actual Steam installation.
+// Use a test bottle with the engine component: highball run Probe /path/to/steam.exe --verbose
+// The name exercises the Steam launch path. Compare cold runs with HB_STEAM_LOOPBACK=0 in
+// the bottle's variables and without it. Never put this probe in an actual Steam installation.
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <iphlpapi.h>

@@ -127,7 +127,7 @@ public enum SteamRestart {
         // A library inserted into Wine's processes (the audio buffer fix, highball#127) loads when a
         // process starts and the game inherits it from the client, so a client started without it
         // would hand the game a launch without it.
-        if live["DYLD_INSERT_LIBRARIES"] != wanted["DYLD_INSERT_LIBRARIES"] {
+        if SteamLoopback.clientLibraries(live["DYLD_INSERT_LIBRARIES"]) != SteamLoopback.clientLibraries(wanted["DYLD_INSERT_LIBRARIES"]) {
             reasons.append("it runs with different inserted libraries than the game wants")
         }
         // The game inherits the client's DLL overrides too, and two of their sources are not in
@@ -144,7 +144,10 @@ public enum SteamRestart {
         let previous = live[customEnvironmentKeysMarker].flatMap {
             try? JSONDecoder().decode([String].self, from: Data($0.utf8))
         } ?? []
-        for key in Set(custom + previous).sorted() where key != customEnvironmentKeysMarker && key != "WINEDLLOVERRIDES" && !inherited.contains(where: { $0.0 == key }) && live[key] != wanted[key] {
+        // Compare inserted libraries only above, even if the player set them.
+        // The loopback switch applies only when a new server starts.
+        let excluded = [customEnvironmentKeysMarker, "WINEDLLOVERRIDES", "DYLD_INSERT_LIBRARIES", "HB_STEAM_LOOPBACK"]
+        for key in Set(custom + previous).subtracting(excluded).sorted() where !inherited.contains(where: { $0.0 == key }) && live[key] != wanted[key] {
             switch (live[key], wanted[key]) {
             case (nil, let want?): reasons.append("it runs without \(key)=\(want)")
             case (let have?, nil): reasons.append("it runs with \(key)=\(have) and the game does not set it")

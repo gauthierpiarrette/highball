@@ -1,18 +1,15 @@
-// WineHQ #60704, highball#953. On macOS 27.3 a nonblocking connect can return
+// WineHQ #60704, highball#953. With a macOS network filter, connect can return
 // EINPROGRESS while getsockname still reports port zero. Wine 10 caches that
 // port in its TCP table, so Steam cannot identify its own browser connection.
+// Wineserver uses nonblocking fds even for blocking Windows sockets.
 // Let the kernel pick the port before connect, only on an unbound loopback stream.
 #include <arpa/inet.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 
 static void bind_loopback(int fd)
 {
-    int flags = fcntl(fd, F_GETFL);
-    if (flags < 0 || !(flags & O_NONBLOCK)) return;
-
     int type;
     socklen_t size = sizeof(type);
     if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &size) || type != SOCK_STREAM) return;
