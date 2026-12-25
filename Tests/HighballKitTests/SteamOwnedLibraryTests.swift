@@ -13,13 +13,16 @@ final class SteamOwnedLibraryTests: XCTestCase {
         var parent: UInt32? = nil
         /// Launch entries under config.launch, each with its oslist and optional osarch.
         var launch: [(oslist: String, osarch: String?)] = []
+        /// Launch entries that name a program, under their own keys: oslist "" for none.
+        var programs: [(key: String, oslist: String, executable: String)] = []
     }
 
     private func le<T: FixedWidthInteger>(_ v: T) -> [UInt8] { withUnsafeBytes(of: v.littleEndian) { Array($0) } }
 
     /// Builds a v29 file (keys as indexes into a trailing string table) or a v28 one (inline keys).
     private func appinfo(_ apps: [App], v29: Bool = true) -> Data {
-        let keys = ["appinfo", "Common", "name", "type", "oslist", "appid", "osextended", "config", "launch", "osarch", "0", "1", "2", "parent"]
+        let keys = ["appinfo", "Common", "name", "type", "oslist", "appid", "osextended", "config", "launch", "osarch", "0", "1", "2", "parent",
+                    "executable", "Executable", "5", "6", "8", "9", "10"]
         func key(_ k: String) -> [UInt8] { v29 ? le(UInt32(keys.firstIndex(of: k)!)) : Array(k.utf8) + [0] }
         func str(_ k: String, _ v: String) -> [UInt8] { [0x01] + key(k) + Array(v.utf8) + [0] }
         func int(_ k: String, _ v: UInt32) -> [UInt8] { [0x02] + key(k) + le(v) }
@@ -32,9 +35,12 @@ final class SteamOwnedLibraryTests: XCTestCase {
             if let ext = app.osextended { common += str("osextended", ext) }
             if let parent = app.parent { common += int("parent", parent) }
             var info = int("appid", app.appid) + obj("Common", common)
-            if !app.launch.isEmpty {
+            if !app.launch.isEmpty || !app.programs.isEmpty {
                 let entries = app.launch.enumerated().flatMap { i, l in
                     obj(String(i), obj("config", str("oslist", l.oslist) + (l.osarch.map { str("osarch", $0) } ?? [])))
+                } + app.programs.enumerated().flatMap { i, p in
+                    // Valve's key case varies here too.
+                    obj(p.key, (p.oslist.isEmpty ? [] : obj("config", str("oslist", p.oslist))) + str(i % 2 == 0 ? "executable" : "Executable", p.executable))
                 }
                 info += obj("config", obj("launch", entries))
             }
@@ -98,6 +104,39 @@ final class SteamOwnedLibraryTests: XCTestCase {
             App(appid: 570940, name: "DARK SOULS™: REMASTERED", type: "game"),
         ]))
         XCTAssertEqual(SteamOwnedLibrary.games(steamRoot: root).map(\.macBuild), [.absent, .runnable, .only32Bit])
+    }
+
+    /// The programs Windows Steam starts (highball#963), shaped on real entries: Bannerlord's
+    /// (api.steamcmd.net, 2026-12-25) names its launcher for Windows and another program for
+    /// Linux, PEAK's (this Mac's Gaming environment) are keyed 5, 6, 8 and 9 with 9 for Linux,
+    /// and an entry naming no system (The Sims Legacy Collection's) is Windows Steam's too.
+    /// The ordering app is made up.
+    func testReadsTheProgramsWindowsSteamStarts() throws {
+        let file = { (v29: Bool) in self.appinfo([
+            App(appid: 261550, name: "Mount & Blade II: Bannerlord", type: "game", programs: [
+                ("1", "windows", "bin\\Win64_Shipping_Client\\TaleWorlds.MountAndBlade.Launcher.exe"),
+                ("2", "linux", "bin/Win64_Shipping_Client/Bannerlord.Native.exe"),
+            ]),
+            App(appid: 3527290, name: "PEAK", type: "game", programs: [
+                ("5", "windows", "PEAK.exe"), ("6", "windows", "PEAK.exe"), ("8", "windows", "PEAK.exe"), ("9", "linux", "PEAK.exe"),
+            ]),
+            App(appid: 1, name: "Ordering", type: "game", programs: [
+                ("10", "windows", "Third.exe"), ("2", "windows", "First.exe"), ("9", "", "Second.exe"),
+            ]),
+            App(appid: 3314060, name: "The Sims Legacy Collection", type: "game", programs: [("0", "", "Sims.exe")]),
+            App(appid: 4280860, name: "Warhammer: Dark Omen", type: "game", launch: [("macos", "64")],
+                programs: [("1", "windows", "PRG_ENG/DarkOmen.exe")]),
+        ], v29: v29) }
+        for v29 in [true, false] {
+            let parsed = try SteamAppInfo.parse(file(v29))
+            XCTAssertEqual(parsed[261550]?.windowsLaunchExecutables, ["bin\\Win64_Shipping_Client\\TaleWorlds.MountAndBlade.Launcher.exe"])
+            XCTAssertEqual(parsed[3527290]?.windowsLaunchExecutables, ["PEAK.exe", "PEAK.exe", "PEAK.exe"])
+            XCTAssertEqual(parsed[1]?.windowsLaunchExecutables, ["First.exe", "Second.exe", "Third.exe"], "in the order of the keys as numbers")
+            XCTAssertEqual(parsed[3314060]?.windowsLaunchExecutables, ["Sims.exe"])
+            XCTAssertEqual(parsed[4280860]?.windowsLaunchExecutables, ["PRG_ENG/DarkOmen.exe"], "a macOS entry without a program is no Windows one")
+            XCTAssertEqual(parsed[4280860]?.macLaunchArchs, ["64"])
+        }
+        XCTAssertEqual(try SteamAppInfo.parse(appinfo(apps))[570940]?.windowsLaunchExecutables, [], "no launch entries, no programs")
     }
 
     func testReadsV28InlineKeys() throws {

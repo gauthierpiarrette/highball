@@ -1021,9 +1021,20 @@ struct GameDetailView: View {
                             HStack(alignment: .top, spacing: 12) {
                                 Text(L("Display mode")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading).padding(.top, 2)
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Toggle(L("Emulate display mode changes"), isOn: Binding(
-                                        get: { emulated }, set: { state.setDisplayModeEmulation($0, for: item) }))
+                                    // Two sources so the box can show partly on (a dash) when only
+                                    // some of the programs it reads have the value. A click sets
+                                    // both, and AppState drops the second call. From partly on a
+                                    // click turns all of the game's programs on, whatever value
+                                    // SwiftUI hands over.
+                                    let set: (Bool) -> Void = { state.setDisplayModeEmulation(emulated == .mixed ? true : $0, for: item) }
+                                    Toggle(L("Emulate display mode changes"),
+                                           sources: [Binding(get: { emulated != .off }, set: set), Binding(get: { emulated == .on }, set: set)],
+                                           isOn: \.self)
                                         .toggleStyle(.checkbox)
+                                    if emulated == .mixed {
+                                        Text(L("On for only some of this game's programs. A click turns it on for all of them."))
+                                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                    }
                                     Text(L("For a game that opens small, off-centre, or refuses its fullscreen mode. The Mac cannot switch its display for it, so Wine pretends and scales the picture instead. A fix from the database may have set this already."))
                                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                                 }

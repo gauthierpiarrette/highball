@@ -379,6 +379,7 @@ extension L10n {
         "Mode for this game": "Mode pour ce jeu",
         "Display mode": "Mode d'affichage",
         "Emulate display mode changes": "Émuler les changements de mode d'affichage",
+        "On for only some of this game's programs. A click turns it on for all of them.": "Activé pour une partie seulement des programmes de ce jeu. Un clic l'active pour tous.",
         "For a game that opens small, off-centre, or refuses its fullscreen mode. The Mac cannot switch its display for it, so Wine pretends and scales the picture instead. A fix from the database may have set this already.": "Pour un jeu qui s'ouvre en petit, décentré, ou refuse son mode plein écran. Le Mac ne peut pas changer l'affichage pour lui, alors Wine fait comme si et met l'image à l'échelle. Un correctif de la base de données l'a peut-être déjà activé.",
         "Main display": "Écran principal",
         "Disconnected display": "Écran déconnecté",

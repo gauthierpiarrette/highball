@@ -147,6 +147,10 @@ public enum SteamAppInfo {
         public var steamCloudQuota: Int64 = 0
         /// `common.parent`: the full game a demo (or other child app) belongs to.
         public var parent: Int? = nil
+        /// The `executable` of each launch entry under `config.launch` that Windows Steam can
+        /// start (its oslist names Windows or nothing), in the entries' order and as Steam wrote
+        /// it, relative to the install folder: the programs Play actually runs (GamePrograms).
+        public var windowsLaunchExecutables: [String] = []
 
         public struct Depot: Sendable, Equatable {
             public let id: Int
@@ -269,6 +273,15 @@ public enum SteamAppInfo {
                 .compactMap { $0.object?["config"]?.object }
                 .filter { ($0["oslist"]?.string ?? "").lowercased().contains("macos") }
                 .map { $0["osarch"]?.string ?? "" }.sorted()
+            // Entries are keyed "0", "1", ... and Steam offers them in that order.
+            let windowsLaunch = (info["config"]?.object?["launch"]?.object ?? [:])
+                .sorted { (Int($0.key) ?? .max, $0.key) < (Int($1.key) ?? .max, $1.key) }
+                .compactMap { $0.value.object }
+                .filter { entry in
+                    let os = (entry["config"]?.object?["oslist"]?.string ?? "").lowercased()
+                    return os.isEmpty || os.contains("windows")
+                }
+                .compactMap { $0["executable"]?.string }.filter { !$0.isEmpty }
             let depots = (info["depots"]?.object ?? [:]).compactMap { key, node -> App.Depot? in
                 guard let id = Int(key), let o = node.object, o["sharedinstall"] == nil, o["depotfromapp"] == nil else { return nil }
                 let config = o["config"]?.object ?? [:]
@@ -281,7 +294,7 @@ public enum SteamAppInfo {
             return App(name: common?["name"]?.string, type: common?["type"]?.string, oslist: common?["oslist"]?.string,
                        osextended: common?["osextended"]?.string, macLaunchArchs: macArchs, depots: depots,
                        steamCloudQuota: Int64(info["ufs"]?.object?["quota"]?.string ?? "") ?? 0,
-                       parent: Int(common?["parent"]?.string ?? ""))
+                       parent: Int(common?["parent"]?.string ?? ""), windowsLaunchExecutables: windowsLaunch)
     }
 
     enum Node {

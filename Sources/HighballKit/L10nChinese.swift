@@ -193,6 +193,7 @@ extension L10n {
         "Mode for this game": "此游戏的图形模式",
         "Display mode": "显示模式",
         "Emulate display mode changes": "模拟显示模式切换",
+        "On for only some of this game's programs. A click turns it on for all of them.": "仅对此游戏的部分程序开启。点按一次即可全部开启。",
         "For a game that opens small, off-centre, or refuses its fullscreen mode. The Mac cannot switch its display for it, so Wine pretends and scales the picture instead. A fix from the database may have set this already.": "适用于启动后窗口过小、偏离中心或拒绝进入全屏模式的游戏。Mac 无法为其切换系统物理分辨率，因此 Wine 会模拟已完成切换并将画面缩放至全屏。兼容性数据库中的修复方案可能已自动启用此项。",
         "Environment's mode": "环境的默认模式",
         "Use %@ for this game": "对此游戏使用 %@",
