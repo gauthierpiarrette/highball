@@ -175,7 +175,9 @@ struct EnvironmentsPane: View {
                     EnvironmentSettingsPage(bottle: bottle, showsInlineBack: true)
                 }
             }
-            .sheet(isPresented: $showCreate) { CreateBottleSheet() }
+            .sheet(isPresented: $showCreate) {
+                CreateBottleSheet(suggestedName: state.availableEnvironmentName("play"))
+            }
             .deleteEnvironmentDialog(pendingDelete, isPresented: .init(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }))
             #if DEBUG
             // HB_DEBUG_SETTINGS="<environment>" (see ContentView) lands on that environment's page.

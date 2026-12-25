@@ -1565,24 +1565,36 @@ final class AppState {
     private func performMove(_ stale: Bottle, to target: InstalledEngine) async throws {
         guard var bottle = try? bottleStore.get(stale.name) else { throw HighballError.invalid("bottle '\(stale.name)' no longer exists") }
         guard bottle.settings.engineID != target.id else { return }
-        await MainActor.run { self.engineSwitchStep = .stopPrograms }
-        let source = try? engineStore.engine(bottle.settings.engineID)
+        guard bottle.settings.engineID == stale.settings.engineID else {
+            throw HighballError.invalid("the engine for '\(bottle.name)' changed during the switch")
+        }
+        let sourceID = bottle.settings.engineID
+        engineSwitchStep = .stopPrograms
+        let source = try? engineStore.engine(sourceID)
         if let source {
             let runnerOld = WineRunner(paths: paths, engine: source, bottle: bottle)
             try? runnerOld.kill()
-            try? await Task.sleep(for: .seconds(2))
+            try await Task.sleep(for: .seconds(2))
         }
-        bottle.settings.engineID = target.id
-        if !bottle.supportsDLSS(engine: target) { bottle.settings.dlssEnabled = false }
-        try bottle.save()
-        guard EngineManifest.needsPrefixRefresh(from: source?.manifest, to: target.manifest) else {
-            await MainActor.run { self.appendLog("bottle '\(bottle.name)' moved to \(target.id) (same Wine, no prefix refresh needed)") }
-            return
+
+        // The review reads the saved engine ID to determine success. Keep the target
+        // in memory until setup succeeds so a failed refresh can be retried.
+        if EngineManifest.needsPrefixRefresh(from: source?.manifest, to: target.manifest) {
+            stage = String(format: L("Refreshing bottle '%@'"), bottle.name)
+            engineSwitchStep = .windowsSetup
+            bottle.settings.engineID = target.id
+            let runner = WineRunner(paths: paths, engine: target, bottle: bottle)
+            try await BottleStore.refreshPrefix(runner: runner, bottle: bottle)
         }
-        await MainActor.run { self.stage = String(format: L("Refreshing bottle '%@'"), bottle.name); self.engineSwitchStep = .windowsSetup }
-        let runner = WineRunner(paths: paths, engine: target, bottle: bottle)
-        try await BottleStore.refreshPrefix(runner: runner, bottle: bottle)
-        await MainActor.run { self.appendLog("bottle '\(bottle.name)' moved to \(target.id)") }
+        try Task.checkCancellation()
+        var latest = try bottleStore.get(bottle.name)
+        guard latest.settings.engineID == sourceID else {
+            throw HighballError.invalid("the engine for '\(bottle.name)' changed during the switch")
+        }
+        latest.settings.engineID = target.id
+        if !latest.supportsDLSS(engine: target) { latest.settings.dlssEnabled = false }
+        try latest.save()
+        appendLog("bottle '\(bottle.name)' moved to \(target.id)")
     }
 
     /// What to put in front of the user when something throws. Interpolating an NSError dumps
@@ -2232,16 +2244,25 @@ final class AppState {
         catch { fail(error) }
     }
 
-    /// The engines New environment offers besides the default one (EngineStore.newEnvironmentAlternatives):
-    /// none unless this install sees a line built for the other architecture.
-    var newEnvironmentEngines: [String] {
-        guard let fallback = defaultEngine else { return [] }
-        return EngineStore.newEnvironmentAlternatives(defaultArch: fallback.manifest.arch, installed: engines, known: Self.knownManifests)
+    func availableEnvironmentName(_ base: String) -> String {
+        BottleStore.freeName(BottleStore.safeName(fromTitle: base),
+                             taken: Set(bottles.map(\.name) + damagedBottles.map(\.name)))
     }
 
-    /// `engineID` is one of `newEnvironmentEngines`, nil for the default engine. One that is not
-    /// installed downloads first, with the licences accepted on installed engines.
-    func createBottle(name: String, recipeID: String?, engineID: String? = nil) {
+    /// Shared creation/switch catalog. Only the assigned engine may be added from a hidden
+    /// bundled line, so its architecture remains known without exposing other hidden engines.
+    func engineChoices(currentID: String? = nil, selectedID: String? = nil, allRevisions: Bool = false) -> [EngineChoice] {
+        let bundled = Self.bundledManifests
+        var known = Self.knownManifests
+        if let currentID, !known.contains(where: { $0.id == currentID }),
+           let current = bundled.first(where: { $0.id == currentID }) { known.append(current) }
+        return EngineStore.engineChoices(installed: engines, known: known, bundledIDs: Set(bundled.map(\.id)),
+                                         currentID: currentID, selectedID: selectedID, allRevisions: allRevisions)
+    }
+
+    /// An explicit selection applies to this environment only; nil uses the creation default.
+    /// An engine that is not installed downloads first, carrying accepted licences forward.
+    func createBottle(name: String, recipeID: String?, engineID: String? = nil, completed: @escaping () -> Void = {}) {
         guard let fallback = defaultEngine else {
             fail(HighballError.failed(L("No engine is installed yet. Reinstall Highball, or restart it to finish setup."))); return
         }
@@ -2252,6 +2273,10 @@ final class AppState {
         let download = chosen == nil ? engineID.flatMap { id in Self.knownManifests.first { $0.id == id } } : nil
         if let engineID, chosen == nil, download == nil {
             fail(HighballError.failed(String(format: L("Engine %@ is not offered by this version of Highball."), String(describing: engineID)))); return
+        }
+        let target = chosen?.manifest ?? download ?? fallback.manifest
+        guard target.runs(onMacOS: EngineManifest.currentMacOS) else {
+            fail(HighballError.failed(String(format: L("This engine requires macOS %@ or later."), target.minMacOS))); return
         }
         let accepted = Set(engines.flatMap { $0.manifest.acceptedLicenses ?? [] })
         runBusy(String(format: L("Creating the %@ environment — first boot takes about 90 seconds"), name),
@@ -2274,7 +2299,7 @@ final class AppState {
                 let notes = try await runner.apply(recipe, resolve: { Self.recipe($0) }) { line in Task { @MainActor in self.appendLog(line) } }
                 for n in notes { await MainActor.run { self.appendLog("note: \(n)") } }
             }
-            await MainActor.run { self.selectedBottle = name }
+            await MainActor.run { self.selectedBottle = bottle.name; completed() }
         }
     }
 
@@ -3838,8 +3863,7 @@ final class AppState {
     /// was taken too and it describes the same engine.
     private func manifestForReinstall(_ id: String) -> EngineManifest? {
         if let m = try? EngineManifest.load(from: paths.engine(id).appending(path: "manifest.json")) { return m }
-        guard let url = Self.bundledManifest, let bundled = try? EngineManifest.load(from: url), bundled.id == id else { return nil }
-        return bundled
+        return Self.bundledManifests.first { $0.id == id }
     }
 
     func repairBottle(_ bottle: Bottle) {
@@ -6305,6 +6329,7 @@ final class AppState {
         return EngineStore.sameArch(current: arch, target: target.arch)
     }
 
+    /// The compact picker on game pages keeps its compatible-engine menu.
     func offeredEngines(for bottle: Bottle) -> [EngineStore.OfferedEngine] {
         EngineStore.offeredEngines(installed: engines, known: Self.knownManifests, current: bottle.settings.engineID,
                                    allRevisions: UserDefaults.standard.bool(forKey: EngineStore.showOlderRevisionsKey))
@@ -6318,6 +6343,10 @@ final class AppState {
            !canMove(bottle, to: target) {
             appendLog("\(bottle.name) stays on \(bottle.settings.engineID): \(id) is built for another architecture, and an environment does not move between the two")
             return
+        }
+        if let target = engines.first(where: { $0.id == id })?.manifest ?? Self.knownManifests.first(where: { $0.id == id }),
+           !target.runs(onMacOS: EngineManifest.currentMacOS) {
+            fail(HighballError.failed(String(format: L("This engine requires macOS %@ or later."), target.minMacOS))); return
         }
         if let installed = engines.first(where: { $0.id == id }) { moveBottle(bottle, to: installed, done: done); return }
         guard let manifest = Self.knownManifests.first(where: { $0.id == id }) else { return }
