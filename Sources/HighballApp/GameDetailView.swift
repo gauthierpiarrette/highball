@@ -80,10 +80,12 @@ struct GameDetailView: View {
         return state.runningSessions.first { $0.title == item.title && $0.bottleName == item.bottleName }
     }
     private var verdict: GamePageCopy.Verdict { GamePageCopy.verdict(entry, myChip: state.machineChip) }
-    /// Include a fix Play is about to apply. An optional fix contributes a mode only once applied.
+    /// Show the mode Play will sync, even before the first launch after a database update.
     private var recipeRenderer: Renderer? {
-        if let recipe = fixRecipe, !recipe.isOptIn, !fixApplied { return recipe.gameRenderer }
-        return bottle?.settings.launchRenderer(for: entry)
+        guard entry?.nativeVulkan != true else { return nil }
+        guard let recipe = fixRecipe else { return bottle?.settings.launchRenderer(for: entry) }
+        guard !recipe.isOptIn || bottle?.settings.recipes.contains(recipe.id) == true else { return nil }
+        return recipe.gameRenderer
     }
     private var willDo: [GamePageCopy.WillDo] {
         GamePageCopy.willDo(entry, recipe: fixRecipe, applied: fixApplied, bottleRenderer: bottle?.settings.renderer ?? .dxvk,

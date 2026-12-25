@@ -784,11 +784,8 @@ public struct RecipeRunner: Sendable {
         if let missing = recipe.missingLauncherPrograms(driveC: bottle.driveC).first {
             throw HighballError.failed("\(recipe.title) wasn't installed. Its installer ended without putting \(missing) in the environment. Its log is in Highball's logs folder.")
         }
-        // Commit only after the steps succeeded. Reapplying without a mode clears this game's
-        // old request. Play checks availability and the licence on the engine in use at launch.
-        if recipe.kind == .game {
-            bottle.settings.gameRenderers[recipe.id] = recipe.gameRenderer
-        }
+        // Commit only after the steps succeeded. Play checks availability and the licence at launch.
+        Recipe.syncGameRenderer(of: recipe, in: &bottle.settings)
         if !bottle.settings.recipes.contains(recipe.id) { bottle.settings.recipes.append(recipe.id) }
         try bottle.save()
         return notes
@@ -889,6 +886,15 @@ public extension Recipe {
             moved.append(name)
         }
         return moved
+    }
+
+    /// Only the recipe writes this entry. Follow its current route, including a removed
+    /// mode, without touching the player's choice or the environment's default.
+    @discardableResult
+    static func syncGameRenderer(of recipe: Recipe, in settings: inout BottleSettings) -> Bool {
+        guard recipe.kind == .game, settings.gameRenderers[recipe.id] != recipe.gameRenderer else { return false }
+        settings.gameRenderers[recipe.id] = recipe.gameRenderer
+        return true
     }
 
     /// Brings the variables a game recipe scoped to its game in line with the recipe as it is

@@ -12,8 +12,9 @@ level of a `"kind": "game"` recipe. Match the recipe's `id` to the game's databa
 Choose a mode the target engine supports (`dxmt`, `d3dmetal`, `dxvk`, `vkd3d`, or `wined3d`).
 
 The recipe overrides the environment's default for this game only. A one-time launch
-choice or the player's **Mode for this game** setting takes precedence. Reapply without
-`gameRenderer` to clear the recipe's choice.
+choice or the player's **Mode for this game** setting takes precedence. Once the fix
+has been applied, Play picks up changes to `gameRenderer` on the next launch.
+Removing the field clears the recipe's choice.
 
 Highball ignores `gameRenderer` when the game's database row has `"nativeVulkan": true`.
 These games use Vulkan directly, so they don't need a Direct3D translation layer.

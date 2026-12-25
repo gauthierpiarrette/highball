@@ -739,7 +739,8 @@ final class AppState {
             var settings = bottle.settings
             let moved = HighballKit.Recipe.scopeLeakedEnvironment(of: recipe, in: &settings)
             let synced = HighballKit.Recipe.syncScopedEnvironment(of: recipe, in: &settings)
-            if !moved.isEmpty || !synced.isEmpty {
+            let rendererChanged = HighballKit.Recipe.syncGameRenderer(of: recipe, in: &settings)
+            if !moved.isEmpty || !synced.isEmpty || rendererChanged {
                 bottle.settings = settings
                 try? bottle.save()
                 if !moved.isEmpty {
