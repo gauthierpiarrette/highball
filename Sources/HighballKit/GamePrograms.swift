@@ -29,6 +29,28 @@ public enum GamePrograms {
         return out
     }
 
+    /// The programs a game's box reads its state from (DisplayModeEmulation.State), out of
+    /// `programs` (what `programs(in:launchExecutables:guess:)` gave): the first, the one Steam
+    /// starts by default, and the guess, the one the box wrote alone up to 0.10.31. Either can be
+    /// the game: Fallout: New Vegas, Elden Ring and Armored Core VI start a small starter beside
+    /// the game, which the guess finds, while Half-Life 2's guess is a Source SDK tool in bin and
+    /// Bannerlord's the Digital Companion. So both are read, on when both have the value, partly
+    /// on when one has. A game the old switch set up reads partly on, not off, and a starter
+    /// beside the game whose name other games share (start_protected_game.exe, launcher.exe,
+    /// dowser.exe), so that another game's box writes it too, reads partly on at most. The other
+    /// programs beside the starter are written, not read: one that never needed the value (Dark
+    /// Omen's dgVoodoo control panel) leaves a game set up before reading as on. Where Steam
+    /// starts the largest program, or there are no launch entries to go on (Epic, GOG, pins),
+    /// that one program is read, as before.
+    public static func statePrograms(_ programs: [URL], guess: URL?) -> [URL] {
+        var out: [URL] = []
+        for url in [programs.first, guess].compactMap({ $0 })
+        where !out.contains(where: { $0.lastPathComponent.lowercased() == url.lastPathComponent.lowercased() }) {
+            out.append(url)
+        }
+        return out
+    }
+
     /// The file a launch entry names, under `folder`, with either separator and in any letter
     /// case: Steam writes Windows paths, and Windows does not care about case. Nil for anything
     /// but an existing .exe inside the folder.

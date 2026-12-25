@@ -218,8 +218,10 @@ final class AppState {
         // A game that came up in a corner of the screen, with the mouse landing away from what it
         // draws, is not asking for another graphics mode: it asked for a fullscreen size the Mac
         // did not switch to, and every mode behaves the same (highball#67, #103). The log says
-        // which of the two happened, so offer the fix that matches rather than a mode to try.
-        if displayModeEmulation(for: item) == false, let log = lastLaunchLog(for: item),
+        // which of the two happened, so offer the fix that matches rather than a mode to try. A box
+        // partly on counts too: the log shows the program that asked did not have the value, as
+        // the old switch left Bannerlord, its Digital Companion alone (highball#963).
+        if let emulated = displayModeEmulation(for: item), emulated != .on, let log = lastLaunchLog(for: item),
            DisplayModeEmulation.looksUnswitched(log: log) {
             modesetTrial = ModesetTrial(itemID: item.id, title: item.title)
             return
@@ -2537,17 +2539,21 @@ final class AppState {
     /// the environment's Steam starts for it, the programs beside that, then the largest program
     /// found above (GamePrograms, highball#963); for the rest, that program alone. Steam's
     /// app database is read once per item and the answer kept as long as the program's.
-    private var programsCache: [String: [URL]] = [:]
-    func programExecutables(for item: LibraryItem) -> [URL] {
+    private var programsCache: [String: (write: [URL], read: [URL])] = [:]
+    func programExecutables(for item: LibraryItem) -> [URL] { gamePrograms(for: item).write }
+    /// The ones the switch reads its state from (GamePrograms.statePrograms): the first of those
+    /// and the largest program.
+    private func gamePrograms(for item: LibraryItem) -> (write: [URL], read: [URL]) {
         if let hit = programsCache[item.id] { return hit }
         let guess = programExecutable(for: item)
-        var found = guess.map { [$0] } ?? []
+        var write = guess.map { [$0] } ?? []
         if item.source == .steam, let appID = item.steamAppID, let folder = programFolder(for: item),
            let bottle = bottles.first(where: { $0.name == item.bottleName }), let root = SteamLibrary.steamRoot(of: bottle) {
             let launch = (try? SteamAppInfo.read(steamRoot: root, only: [appID]))?[appID]?.windowsLaunchExecutables ?? []
-            found = GamePrograms.programs(in: folder, launchExecutables: launch, guess: guess)
+            write = GamePrograms.programs(in: folder, launchExecutables: launch, guess: guess)
         }
-        if !found.isEmpty || programFolder(for: item) != nil { programsCache[item.id] = found }
+        let found = (write: write, read: GamePrograms.statePrograms(write, guess: guess))
+        if !write.isEmpty || programFolder(for: item) != nil { programsCache[item.id] = found }
         return found
     }
     func programExecutable(for item: LibraryItem) -> URL? {
@@ -2614,33 +2620,40 @@ final class AppState {
     /// registry is the state, `registryVersion` makes views re-read it after a write.
     private(set) var registryVersion = 0
     /// user.reg is a megabyte in a used bottle; keep the answer until the file changes.
-    private var displayModeCache: [String: (modified: Date, on: Bool)] = [:]
+    private var displayModeCache: [String: (modified: Date, state: DisplayModeEmulation.State)] = [:]
     func displayModeEmulation(in bottle: Bottle, executable exe: URL) -> Bool {
-        displayModeEmulation(in: bottle, executables: [exe])
+        displayModeState(in: bottle, executables: [exe], reading: [exe]) == .on
     }
-    /// For a game's programs (programExecutables), written together and read from the first.
-    func displayModeEmulation(in bottle: Bottle, executables: [URL]) -> Bool {
+    /// For a game's programs: written together (programExecutables), read from the ones
+    /// GamePrograms.statePrograms names.
+    private func displayModeState(in bottle: Bottle, executables: [URL], reading: [URL]) -> DisplayModeEmulation.State {
         _ = registryVersion
-        let reg = bottle.url.appending(path: "user.reg")
-        let modified = (try? reg.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+        let modified = Self.userRegModified(bottle)
         let key = Self.displayModeKey(bottle, executables)
         // A write made while the environment runs sits in Wine's server until it saves user.reg,
         // seconds later or at exit, so the file still says off and the box sprang back
         // unchecked (highball-db#350: "it doesn't let me check the box"). What was just written
         // stands until the file is newer than the write.
-        if let written = displayModeWritten[key], written.at > modified { return written.on }
-        if let hit = displayModeCache[key], hit.modified == modified { return hit.on }
-        let on = DisplayModeEmulation.isOn(in: bottle, executables: executables)
-        displayModeCache[key] = (modified, on)
-        return on
+        if let written = displayModeWritten[key], written.at > modified { return written.on ? .on : .off }
+        let cacheKey = key + "#" + reading.map(\.lastPathComponent).joined(separator: "|")
+        if let hit = displayModeCache[cacheKey], hit.modified == modified { return hit.state }
+        let state = DisplayModeEmulation.state(in: bottle, executables: reading)
+        displayModeCache[cacheKey] = (modified, state)
+        return state
     }
     private static func displayModeKey(_ bottle: Bottle, _ executables: [URL]) -> String {
         bottle.name + "|" + executables.map(\.lastPathComponent).joined(separator: "|")
     }
-    func displayModeEmulation(for item: LibraryItem) -> Bool? {
+    private static func userRegModified(_ bottle: Bottle) -> Date {
+        let reg = bottle.url.appending(path: "user.reg")
+        return (try? reg.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+    }
+    /// What the game's box shows: on, off, or partly on when only some of the programs it reads
+    /// have the value (DisplayModeEmulation.State). Nil when the game has no program to set.
+    func displayModeEmulation(for item: LibraryItem) -> DisplayModeEmulation.State? {
         guard let bottleName = item.bottleName, let bottle = bottles.first(where: { $0.name == bottleName }) else { return nil }
-        let programs = programExecutables(for: item)
-        return programs.isEmpty ? nil : displayModeEmulation(in: bottle, executables: programs)
+        let programs = gamePrograms(for: item)
+        return programs.write.isEmpty ? nil : displayModeState(in: bottle, executables: programs.write, reading: programs.read)
     }
     @ObservationIgnored private var displayModeWritten: [String: (on: Bool, at: Date)] = [:]
     func setDisplayModeEmulation(_ on: Bool, in bottle: Bottle, executable exe: URL) {
@@ -2649,6 +2662,9 @@ final class AppState {
     func setDisplayModeEmulation(_ on: Bool, in bottle: Bottle, executables: [URL]) {
         guard let engine = engine(for: bottle), !executables.isEmpty else { return }
         let key = Self.displayModeKey(bottle, executables)
+        // The game page's box hands each click to both of its sources (GameDetailView), so the
+        // same value asked again while the write for it still stands is that click, not a new one.
+        if let written = displayModeWritten[key], written.on == on, written.at > Self.userRegModified(bottle) { return }
         let names = executables.map(\.lastPathComponent).joined(separator: ", ")
         displayModeWritten[key] = (on, Date())
         registryVersion += 1

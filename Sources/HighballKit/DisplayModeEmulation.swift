@@ -44,13 +44,25 @@ public enum DisplayModeEmulation {
         return isOn(userReg: text, executableName: exe.lastPathComponent)
     }
 
-    /// The same for a game's programs (GamePrograms), which the box writes together: it reads the
-    /// first, the program Steam starts by default. A game where only some other program had it
-    /// (Bannerlord's Digital Companion, highball#963) reads as off, so checking the box covers
-    /// them all, and a program beside the game that never needed it (Dark Omen's dgVoodoo
-    /// control panel) does not turn a game set up before into one that reads as off.
-    public static func isOn(in bottle: Bottle, executables: [URL]) -> Bool {
-        executables.first.map { isOn(in: bottle, executable: $0) } ?? false
+    /// What a game's box shows, read from the programs GamePrograms.statePrograms names: on when
+    /// every one of them has the value, off when none has, partly on (the checkbox's dash) when
+    /// some have. A game's box writes all of its programs together, so partly on is what other
+    /// writers leave: the switch of 0.10.31 and earlier, which wrote the largest program alone, a
+    /// value set by hand, or another game whose box wrote a program of the same name.
+    public enum State: Sendable, Equatable {
+        case off, mixed, on
+    }
+
+    /// The state for `executables`, read from user.reg without running Wine. Off with none.
+    public static func state(in bottle: Bottle, executables: [URL]) -> State {
+        guard let text = try? String(contentsOf: bottle.url.appending(path: "user.reg"), encoding: .utf8) else { return .off }
+        return state(userReg: text, executableNames: executables.map(\.lastPathComponent))
+    }
+
+    /// Pure: the same from the registry text.
+    public static func state(userReg: String, executableNames: [String]) -> State {
+        let on = executableNames.filter { isOn(userReg: userReg, executableName: $0) }.count
+        return on == 0 ? .off : on == executableNames.count ? .on : .mixed
     }
 
     /// Pure: the registry text says `"EmulateModeset"="y"` under the program's X11 Driver key.
