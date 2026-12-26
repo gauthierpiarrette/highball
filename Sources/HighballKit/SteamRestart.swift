@@ -157,7 +157,7 @@ public enum SteamRestart {
 }
 
 extension WineRunner {
-    private static func steamClients(in prefixes: [URL]) -> [URL: [(pid: pid_t, environment: [String: String])]] {
+    private static func steamClients(in prefixes: [URL]) -> [URL: [ProcessTable.Match]] {
         ProcessTable.matchingProcesses(in: prefixes) { $0.map(isSteamExecutable) == true }
     }
 
@@ -178,12 +178,11 @@ extension WineRunner {
 
     /// Whether a Steam game is running in the bottle: a prefix process working inside a
     /// steamapps/common folder. Sessions the app started are a subset; a game launched from
-    /// the Steam window itself counts too.
+    /// the Steam window itself counts too. Steam's own programs do not: Wine moves a process
+    /// into a folder it lists, so Steam reading a game's folder worked there for a moment and
+    /// could keep a client with the wrong environment or refuse Quit (SessionWatch.isSteamGameProcess).
     public func steamGameIsRunning() -> Bool {
-        ProcessTable.processes(ofPrefix: bottle.url).contains { pid in
-            guard let cwd = ProcessTable.workingDirectory(of: pid) else { return false }
-            return cwd.range(of: "/steamapps/common/", options: .caseInsensitive) != nil
-        }
+        ProcessTable.facts(ofPrefix: bottle.url).contains(where: SessionWatch.isSteamGameProcess)
     }
 
     /// Whether the running Steam client can serve a launch with `renderer`, restarting it when
