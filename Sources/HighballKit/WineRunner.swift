@@ -71,6 +71,13 @@ public struct WineRunner: Sendable {
         return base
     }
 
+    /// Both drains can write after the exit footer, so every writer must append at write time.
+    static func appendHandle(for log: URL) throws -> FileHandle {
+        let fd = open(log.path, O_WRONLY | O_APPEND | O_CLOEXEC)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    }
+
     /// What the process will really synchronize with, which is not always the bottle's setting:
     /// a pin's own environment is merged LAST and wins, and Steam's pin persists
     /// WINEMSYNC=0/WINEESYNC=0 so its interface stays responsive. Every game launched from that
@@ -205,7 +212,7 @@ public struct WineRunner: Sendable {
         let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "")
         let logURL = Self.uniqueLogURL(in: paths.logs, named: "\(stamp)-\(bottle.name)-\(label ?? args.first ?? "wine")")
         FileManager.default.createFile(atPath: logURL.path, contents: nil)
-        let logHandle = try FileHandle(forWritingTo: logURL)
+        let logHandle = try Self.appendHandle(for: logURL)
         var header = Self.launchHeader(engine: engine, bottle: bottle,
                                        renderer: resolved.renderer, env: env, args: args)
         if let note = resolved.note {
@@ -230,10 +237,24 @@ public struct WineRunner: Sendable {
         }
         var processEnvironment = inherited.merging(env) { $1 }
         processEnvironment[SteamRestart.customEnvironmentKeysMarker] = nil
-        if let program = args.first, program.lowercased() == "steam.exe" || Self.isSteamExecutable(program) {
+        var sharedLog = false
+        if let program = args.first, Self.isSteamExecutable(program) {
             processEnvironment[SteamRestart.customEnvironmentKeysMarker] = SteamRestart.encodeCustomEnvironmentKeys(
                 bottle.settings.customEnvironmentKeys + Array(extraEnvironment.keys), in: env
             )
+            if env["HB_STEAM_LOOPBACK"] != "0", let library = engine.steamLoopbackLibrary {
+                let note: String?
+                // A failed environment read must not start a second server.
+                if let pid = ProcessTable.liveServer(forPrefix: bottle.url) {
+                    note = SteamLoopback.skipNote(live: ProcessTable.commandLineAndEnvironment(of: pid)?.environment)
+                } else {
+                    let server = SteamLoopback.serverEnvironment(processEnvironment, library: library)
+                    let started = SteamLoopback.startServer(engine.wineserverBinary, environment: server, log: logURL)
+                    sharedLog = started
+                    note = started ? "started wineserver with the Steam loopback fix" : "could not start wineserver with the Steam loopback fix, continuing with Wine's own launch"
+                }
+                if let note { try? logHandle.write(contentsOf: Data("# note: \(note)\n".utf8)) }
+            }
         }
         process.environment = processEnvironment
         // drive_c only exists after the first wineboot — fall back to the bottle root on fresh prefixes.
@@ -276,31 +297,11 @@ public struct WineRunner: Sendable {
             // legacy write raises an ObjC exception on a closed handle, uncaught on this thread,
             // and aborted the whole app (issues #13/#15, crash report confirmed). The throwing
             // write(contentsOf:) can't raise; a failed log write is dropped, never fatal.
-            DispatchQueue.global(qos: .utility).async {
-                var buffer = Data()
-                // Repeated lines are collapsed and the log is capped (LogFilter, highball#224),
-                // for the file and for the live log alike.
+            DispatchQueue.global(qos: .utility).async { [sharedLog] in
                 var filter = LogFilter()
-                while true {
-                    let chunk = reader.availableData
-                    if chunk.isEmpty { break }
-                    buffer.append(chunk)
-                    var out = ""
-                    while let nl = buffer.firstIndex(of: 0x0A) {
-                        let line = String(decoding: buffer[..<nl], as: UTF8.self)
-                        buffer.removeSubrange(...nl)
-                        if line.contains("import_dll") { importFailures.append(line) }
-                        for kept in filter.feed(line) {
-                            out += kept + "\n"
-                            onOutput?(kept)
-                        }
-                    }
-                    if !out.isEmpty { try? logHandle.write(contentsOf: Data(out.utf8)) }
-                }
-                var rest = filter.finish()
-                if !buffer.isEmpty { rest += filter.feed(String(decoding: buffer, as: UTF8.self)) + filter.finish() }
-                for kept in rest { onOutput?(kept) }
-                if !rest.isEmpty { try? logHandle.write(contentsOf: Data((rest.joined(separator: "\n") + "\n").utf8)) }
+                filter.drain(reader, to: logHandle, shared: sharedLog, onLine: { line in
+                    if line.contains("import_dll") { importFailures.append(line) }
+                }, onOutput: onOutput)
                 try? logHandle.close()
             }
           }
@@ -313,11 +314,9 @@ public struct WineRunner: Sendable {
         // Footer with the exit code. Written here, not in the drain: the drain blocks on
         // availableData until every write end of the pipe closes, and wineserver outlives the
         // process, so EOF often never arrives — a footer written there would never appear
-        // (measured). A second handle is safe because the process has already exited, so the
-        // drain has nothing left to write; the throwing write can't raise on a closed handle.
+        // (measured). A separate append handle leaves the drain in charge of closing its own.
         let footer = "# exit=\(status)\(Self.exitCodeNote(for: status)) after \(Int(duration))s\n"
-        if let tail = try? FileHandle(forWritingTo: logURL) {
-            _ = try? tail.seekToEnd()
+        if let tail = try? Self.appendHandle(for: logURL) {
             try? tail.write(contentsOf: Data(footer.utf8))
             try? tail.close()
         }
@@ -398,7 +397,7 @@ public struct WineRunner: Sendable {
     /// and nothing a person started is running. Returns the note for the log, nil when the
     /// server serves as is or does not run.
     ///
-    /// A prefix boots `services.exe` once, from whichever process starts the server, and every
+    /// A prefix boots `services.exe` once, from the first Wine client, and every
     /// service it later starts inherits that first environment, not the launching program's.
     /// On a fresh environment that process is a setup step (the first boot, a registry write,
     /// an installer), all of which run without a renderer overlay. The Rockstar launcher's
@@ -554,7 +553,8 @@ public struct WineRunner: Sendable {
 
     /// Pure: does a command line's program name end in steam.exe (Windows or Unix separators).
     public static func isSteamExecutable(_ argv0: String) -> Bool {
-        argv0.replacingOccurrences(of: "\\", with: "/").lowercased().hasSuffix("/steam.exe")
+        let path = argv0.replacingOccurrences(of: "\\", with: "/").lowercased()
+        return path == "steam.exe" || path.hasSuffix("/steam.exe")
     }
 
     /// What a `run <bottle> Steam [args]` should do. A running client stays: a second
