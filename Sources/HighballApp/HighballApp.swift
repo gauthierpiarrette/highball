@@ -465,7 +465,9 @@ private extension View {
         }
     }
     @MainActor func engineAsk(_ state: AppState) -> some View {
-        self.alert(state.pendingEngine.map { String(format: L("%@ needs the %@ engine"), $0.recipe.title, GamePageCopy.shortEngineName($0.manifest)) } ?? "",
+        self.alert(state.pendingEngine.map { GamePageCopy.engineAskTitle(recipe: $0.recipe, manifest: $0.manifest,
+                                                                         current: state.installedManifest(for: $0.bottle),
+                                                                         existing: $0.fit.flatMap(state.installedManifest(for:))) } ?? "",
                isPresented: .init(get: { state.pendingEngine != nil }, set: { if !$0 { state.pendingEngine = nil } }),
                presenting: state.pendingEngine) { pending in
             // With other programs installed here, a new environment is the safe choice and comes
@@ -494,7 +496,9 @@ private extension View {
                                         others: state.otherProgramCount(in: pending.bottle, besides: pending.recipe),
                                         existing: pending.fit.map { ($0.name, pending.item?.otherBottles.contains($0.name) == true) },
                                         canMove: state.canMove(pending.bottle, to: pending.manifest),
-                                        carriesGame: state.canCarryGame(pending.item, from: pending.bottle)))
+                                        carriesGame: state.canCarryGame(pending.item, from: pending.bottle),
+                                        current: state.installedManifest(for: pending.bottle),
+                                        existingEngine: pending.fit.flatMap(state.installedManifest(for:))))
         }
     }
     /// A game whose recipe pins a preview engine this Mac does not see yet (AppState.previewOffer).

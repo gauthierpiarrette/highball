@@ -424,6 +424,12 @@ public struct BottleSettings: Codable, Sendable {
     /// Recipes then keep their hands off it: a launcher recipe silently replacing an explicit
     /// choice cost a debugging session (issue #29, the AC-on-DXMT black screen).
     public var rendererExplicit: Bool = false
+    /// The mode a recipe's renderer steps asked for while `rendererExplicit` held them back (RecipeRunner.apply), nil
+    /// when none did. Going back to Automatic gives the environment that mode (`useAutomaticRenderer`), as the steps
+    /// would have. Without it a fix applied over a mode set by hand never got its mode: the recipe counted as applied,
+    /// so Play did not run the step again, and Drunken Goddess Reflux kept its black intro after the player chose
+    /// Automatic (review of the 2026-12-25 renderer step fix).
+    public var heldBackRenderer: Renderer?
     public var windowsVersion: WindowsVersion = .win10
     public var sync: SyncMode = .msync
     public var metalHUD: Bool = false
@@ -514,7 +520,7 @@ public struct BottleSettings: Codable, Sendable {
     public var recipes: [String] = []
     public var created: Date = Date()
 
-    enum CodingKeys: String, CodingKey { case formatVersion, name, engineID, renderer, rendererExplicit, windowsVersion, sync, metalHUD, advertiseAVX, dxvkAsync, dlssEnabled, fpsCap, frameGen, frameGenAdaptive, frameGenFlowScale, frameGenPerformance, frameGenForceVsync, commandIsControl, commandIsControlSynced, dpiScale, retinaAt100, dllOverrides, dxvkAppConfig, dllOverridesSynced, engineAppDefaultsSynced, keepFilesInside, externalDrives, environment, gameEnvironment, gameRenderers, pins, recipes, created }
+    enum CodingKeys: String, CodingKey { case formatVersion, name, engineID, renderer, rendererExplicit, heldBackRenderer, windowsVersion, sync, metalHUD, advertiseAVX, dxvkAsync, dlssEnabled, fpsCap, frameGen, frameGenAdaptive, frameGenFlowScale, frameGenPerformance, frameGenForceVsync, commandIsControl, commandIsControlSynced, dpiScale, retinaAt100, dllOverrides, dxvkAppConfig, dllOverridesSynced, engineAppDefaultsSynced, keepFilesInside, externalDrives, environment, gameEnvironment, gameRenderers, pins, recipes, created }
 
     /// The variables `gameID`'s recipe scoped to it; empty for a game without any, or with no id.
     public func environment(forGame gameID: String?) -> [String: String] {
@@ -532,6 +538,15 @@ public struct BottleSettings: Codable, Sendable {
         let recipeMode = pin == nil ? entry.flatMap { gameRenderers[$0.id] } : nil
         return Renderer.launchRequest(requested: requested, gameOverride: gameOverride ?? recipeMode,
                                       nativeVulkan: entry?.nativeVulkan == true)
+    }
+
+    /// Automatic in the Graphics mode picker: the database decides per game again, and the mode a recipe's renderer
+    /// steps asked for while the environment's own mode held them back becomes the environment's, as they would have
+    /// set it.
+    public mutating func useAutomaticRenderer() {
+        rendererExplicit = false
+        if let held = heldBackRenderer { renderer = held }
+        heldBackRenderer = nil
     }
 
     /// Every variable name a launch in this bottle can carry beyond the engine's own: the
@@ -554,6 +569,7 @@ public struct BottleSettings: Codable, Sendable {
         engineID = try c.decode(String.self, forKey: .engineID)
         renderer = try c.decodeIfPresent(Renderer.self, forKey: .renderer) ?? .dxmt
         rendererExplicit = try c.decodeIfPresent(Bool.self, forKey: .rendererExplicit) ?? false
+        heldBackRenderer = try c.decodeIfPresent(Renderer.self, forKey: .heldBackRenderer)
         dxvkAppConfig = try c.decodeIfPresent([String: [String: String]].self, forKey: .dxvkAppConfig) ?? [:]
         windowsVersion = try c.decodeIfPresent(WindowsVersion.self, forKey: .windowsVersion) ?? .win10
         sync = try c.decodeIfPresent(SyncMode.self, forKey: .sync) ?? .msync

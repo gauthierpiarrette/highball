@@ -1449,6 +1449,13 @@ final class AppState {
         (try? engineStore.engine(bottle.settings.engineID)) ?? defaultEngine
     }
 
+    /// The manifest of a bottle's engine among the engines already read, nil when it is not installed. For a view, which
+    /// must not read the disk: the engine ask names the revision from it when both engines share a line, and names the
+    /// engine an environment that already fits is on.
+    func installedManifest(for bottle: Bottle) -> EngineManifest? {
+        engines.first { $0.id == bottle.settings.engineID }?.manifest
+    }
+
     /// The engine new bottles get and the sidebar shows: the one the bundled manifest names when
     /// it is installed, else the newest installed (numeric-aware id order). Without this, an
     /// engine update would leave two engines side by side and `engines.first` would keep
