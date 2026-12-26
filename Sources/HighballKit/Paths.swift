@@ -726,8 +726,10 @@ public enum BugReport {
     }
 
     /// `samplingLiveGames: false` skips the live-process sample (tests, and callers that must not
-    /// block for the seconds the samples take, `sampleRunningGames`).
-    public static func url(version: String, paths: HighballPaths = HighballPaths(), samplingLiveGames: Bool = true) -> URL {
+    /// block for the seconds the samples take, `sampleRunningGames`). `now` is the report's time,
+    /// which the Steam section prints (`steamLaunchSection`), given so tests can fix it.
+    public static func url(version: String, paths: HighballPaths = HighballPaths(), samplingLiveGames: Bool = true,
+                           now: Date = Date()) -> URL {
         let chip = Machine.chip()
         let macos = Machine.macOSVersion()
         var logDigest = ""
@@ -737,9 +739,14 @@ public enum BugReport {
             logDigest += "Live game sampled during this report — PLEASE ATTACH from ~/Library/Application Support/Highball/logs/:\n"
                 + samples.map { "  \($0)" }.joined(separator: "\n") + "\n\n"
         }
+        // Kept whole while `logField` shrinks the digest, and small enough to leave it room.
+        var steamLaunches = ""
         if let found = mostInformativeLog(in: logDirectories(paths)) {
             // Name the full file too: the digest is a summary, and triage may want the original.
             logDigest += "\(redactHome(found.url.path)):\n\(digest(found.text))"
+            if let section = steamLaunchSection(forLog: found.text, reportedAt: SteamGameAction.stamp(at: now)) {
+                steamLaunches = "\n\n" + section
+            }
         }
         func url(log: String) -> URL {
             var comps = URLComponents(string: "https://github.com/gauthierpiarrette/highball/issues/new")!
@@ -751,15 +758,135 @@ public enum BugReport {
             ]
             return comps.url!
         }
-        // Shrink from the middle until the encoded URL fits, as `trim` does: the head holds the launch
-        // header and the configuration, the tail how the run ended. Cutting the tail here lost the
-        // crash from reports whose digest was long (highball#618, cut 50 repeats before the end).
-        var result = url(log: logDigest)
-        while result.absoluteString.count > maxURLCharacters, logDigest.count > 400 {
-            logDigest = shortened(logDigest)
-            result = url(log: logDigest)
+        return url(log: logField(digest: logDigest, kept: steamLaunches) { url(log: $0).absoluteString.count <= maxURLCharacters })
+    }
+
+    /// The issue's log field: `digest` shrunk from the middle until `fits` takes the field, as
+    /// `trim` does, then `kept` whole after it. The digest's head holds the launch header and the
+    /// configuration, its tail how the run ended. Cutting the tail here lost the crash from reports
+    /// whose digest was long (highball#618, cut 50 repeats before the end). `kept` is Steam's
+    /// record of its launches, which no cut may touch (highball#998).
+    static func logField(digest: String, kept: String, fits: (String) -> Bool) -> String {
+        var digest = digest
+        while !fits(digest + kept), digest.count > 400 { digest = shortened(digest) }
+        return digest + kept
+    }
+
+    // MARK: - Steam's launches
+
+    /// A game launched through a Steam client that is already running writes its output into the
+    /// log of the launch that started the client. That log's header names the client's launch
+    /// (`steam.exe -silent -applaunch 22380`, Fallout New Vegas), not the game that failed, so
+    /// twice a report's log looked like another game's and said nothing of where Steam stopped
+    /// the launch (highball#749, highball#998). Steam records each launch's steps in its own
+    /// console log, and a few lines of it say which game Steam was launching and how far it got.
+    static let maxSteamLaunches = 3
+    static let maxSteamSteps = 12
+    /// The section is kept whole while the digest shrinks (`logField`), so it must leave the digest
+    /// room under `maxURLCharacters`, and it is measured as the URL carries it (`queryLength`). A
+    /// space takes three characters there, and a letter outside ASCII six to twelve, so a budget
+    /// counted in characters let a section in another script take several times its room. Built
+    /// after each of the 312 launch ends in a real Steam's two console logs, three launches whole
+    /// with the title and its report time took 989 at the median and 1119 at most, and 6 of them
+    /// went past 1050 (2026-12-26). Those lose their oldest launch's earliest steps first.
+    static let maxSteamSectionEncodedCharacters = 1050
+
+    /// The section for a report whose log is a Steam launch, read from that Steam's
+    /// `logs/console_log.txt`, its last `maxBytes`. Nil for any other log, and when Steam's log is
+    /// missing or holds no launch. Steam moves console_log.txt to console_log.previous.txt from
+    /// time to time, even in the middle of a launch (a CloverPit Demo launch wrote its steps up to
+    /// DelayLaunch in the old file and the rest in the new one, 2026-09-29). So when the new file is
+    /// read whole and holds fewer than `maxSteamLaunches` launches, the old file's tail goes before
+    /// it, joined before the launches are told apart, and a launch split between them reads as one.
+    /// A new file read only in part keeps its older launches, and maybe a client start, in the part
+    /// not read, so the old file is left out then. `reportedAt` goes to the title as
+    /// `steamLaunchSection(consoleLog:files:reportedAt:)` says.
+    static func steamLaunchSection(forLog text: String, reportedAt: String, maxBytes: Int = maxTailBytes) -> String? {
+        guard let steam = steamFolder(launchedBy: text) else { return nil }
+        let logs = steam.appending(path: "logs")
+        guard let current = tail(of: logs.appending(path: "console_log.txt"), maxBytes: maxBytes) else { return nil }
+        if current.isWhole, SteamGameAction.launches(lines: lines(current.text)).count < maxSteamLaunches,
+           let previous = tail(of: logs.appending(path: "console_log.previous.txt"), maxBytes: maxBytes) {
+            return steamLaunchSection(consoleLog: previous.text + "\n" + current.text,
+                                      files: "console_log.previous.txt and console_log.txt", reportedAt: reportedAt)
         }
-        return result
+        return steamLaunchSection(consoleLog: current.text, reportedAt: reportedAt)
+    }
+
+    /// The Steam folder of a log whose `# wine ` header line names Steam's own steam.exe, in any
+    /// letter case, nil for any other log. The header joins the command's words with spaces and the
+    /// path has spaces of its own (`Program Files (x86)`, a volume named `Game Disk`), so the
+    /// program is everything up to the first word that ends in .exe.
+    static func steamFolder(launchedBy text: String) -> URL? {
+        let lead = "# wine "
+        // The header opens the log, and a log can be over a megabyte.
+        guard let header = text.prefix(16 << 10).split(whereSeparator: \.isNewline).first(where: { $0.hasPrefix(lead) }) else { return nil }
+        let command = header.dropFirst(lead.count)
+        var from = command.startIndex
+        while let exe = command.range(of: ".exe", options: .caseInsensitive, range: from..<command.endIndex) {
+            guard exe.upperBound == command.endIndex || command[exe.upperBound].isWhitespace else {
+                from = exe.upperBound
+                continue
+            }
+            let program = String(command[..<exe.upperBound])
+            guard program.hasPrefix("/"), program.lowercased().hasSuffix("/steam/steam.exe") else { return nil }
+            return URL(fileURLWithPath: program).deletingLastPathComponent()
+        }
+        return nil
+    }
+
+    /// The last `maxBytes` of a file at most, the line cut at the start left out, and whether the
+    /// file was read whole. Steam's console log grows for as long as the client keeps it, to many
+    /// MB, and only its newest launches matter here.
+    static func tail(of url: URL, maxBytes: Int = maxTailBytes) -> (text: String, isWhole: Bool)? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        let size = (try? handle.seekToEnd()) ?? 0
+        let cut = size > UInt64(maxBytes)
+        try? handle.seek(toOffset: cut ? size - UInt64(maxBytes) : 0)
+        let text = String(decoding: (try? handle.readToEnd()) ?? Data(), as: UTF8.self)
+        guard cut else { return (text, true) }
+        guard let newline = text.firstIndex(where: \.isNewline) else { return ("", false) }
+        return (String(text[text.index(after: newline)...]), false)
+    }
+
+    /// Split on isNewline, never on "\n": Steam's log is CRLF, and Swift reads CRLF as one Character.
+    private static func lines(_ text: String) -> [String] {
+        text.split(whereSeparator: \.isNewline).map(String.init)
+    }
+
+    /// The length `text` takes as a value in the report URL's query, encoded as `url` encodes it.
+    static func queryLength(_ text: String) -> Int {
+        var comps = URLComponents()
+        comps.queryItems = [URLQueryItem(name: "", value: text)]
+        // The query reads "=" and then the value.
+        return (comps.percentEncodedQuery?.count ?? 1) - 1
+    }
+
+    /// Steam's newest launches as a report prints them: a title naming the `files` read and the
+    /// report's time, then one line per launch, newest last, at most `maxSteamLaunches` of them in
+    /// `maxSteamSectionEncodedCharacters`. The newest launch gets the room first, since it is the
+    /// one most likely to have failed. Redacted before any line is cut, as `digest` is. Nil when
+    /// the log holds no GameAction line.
+    ///
+    /// A launch that ends on a wait nobody answered ends its line with the time Steam reached the
+    /// wait, which reads the same whether the report came a second later or an hour later. So the
+    /// title gives `reportedAt`, the report's local time in Steam's own format
+    /// (`SteamGameAction.stamp(at:in:)`). Steam's stamps carry no zone, so the issue's own time on
+    /// GitHub cannot be set against them, and this one can (highball#998).
+    static func steamLaunchSection(consoleLog text: String, files: String = "console_log.txt", reportedAt: String) -> String? {
+        let launches = SteamGameAction.launches(lines: lines(redactHome(text))).suffix(maxSteamLaunches)
+        guard !launches.isEmpty else { return nil }
+        let title = "Steam's newest launches (Steam/logs/\(files)), report at \(reportedAt):"
+        var shown: [String] = []
+        for launch in launches.reversed() {
+            let line = SteamGameAction.summary(launch, maxSteps: maxSteamSteps) {
+                queryLength(([title, $0] + shown).joined(separator: "\n")) <= maxSteamSectionEncodedCharacters
+            }
+            guard let line else { break }
+            shown.insert(line, at: 0)
+        }
+        return ([title] + shown).joined(separator: "\n")
     }
 
     /// `text` at about three quarters of its length, both ends kept. Always shorter, so the caller's

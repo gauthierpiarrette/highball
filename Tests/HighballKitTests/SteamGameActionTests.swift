@@ -23,7 +23,7 @@ final class SteamGameActionTests: XCTestCase {
         XCTAssertEqual(line?.appID, 1174180)
         XCTAssertEqual(line?.actionID, 1)
         XCTAssertEqual(line?.step, .waiting("ShowEula"))
-        XCTAssertEqual(SteamGameAction.parse(eula[0])?.step, .other)
+        XCTAssertEqual(SteamGameAction.parse(eula[0])?.step, .changedTask("ShowEula"))
     }
 
     func testStandingWaitIsReported() {
