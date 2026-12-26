@@ -1,0 +1,107 @@
+diff --git a/spirv_cross_c.h b/spirv_cross_c.h
+index 30f1c45..fc1af75 100644
+--- a/spirv_cross_c.h
++++ b/spirv_cross_c.h
+@@ -300,6 +300,9 @@ typedef enum spvc_msl_shader_variable_format
+ 	SPVC_MSL_SHADER_VARIABLE_FORMAT_UINT16 = 2,
+ 	SPVC_MSL_SHADER_VARIABLE_FORMAT_ANY16 = 3,
+ 	SPVC_MSL_SHADER_VARIABLE_FORMAT_ANY32 = 4,
++	SPVC_MSL_SHADER_VARIABLE_FORMAT_FLOAT32 = 5,
++	SPVC_MSL_SHADER_VARIABLE_FORMAT_INT32 = 6,
++	SPVC_MSL_SHADER_VARIABLE_FORMAT_UINT32 = 7,
+ 
+ 	/* Deprecated names. */
+ 	SPVC_MSL_VERTEX_FORMAT_OTHER = SPVC_MSL_SHADER_VARIABLE_FORMAT_OTHER,
+diff --git a/spirv_msl.cpp b/spirv_msl.cpp
+index c5a9d43..1ebc2a8 100644
+--- a/spirv_msl.cpp
++++ b/spirv_msl.cpp
+@@ -32,6 +32,19 @@ using namespace SPIRV_CROSS_SPV_HEADER_NAMESPACE;
+ using namespace SPIRV_CROSS_NAMESPACE;
+ using namespace std;
+ 
++// HIGHBALL spirv-cross fragment-inputs: this is alexdremov's KhronosGroup/SPIRV-Cross PR 2639
++// (https://github.com/KhronosGroup/SPIRV-Cross/pull/2639, head 05583ac1, still open on 2026-12-26), which his
++// fragment input matching in MoltenVK needs (alexdremov/MoltenVK 653c1d81, shipped in DiAvisoo's
++// MoltenVK-Detroit, KhronosGroup/MoltenVK#2054). It adds the FLOAT32, INT32 and UINT32 shader variable formats,
++// gives the fake variables SPIRV-Cross pads a location with the type they name, and pads the outputs of a stage
++// that does not capture them to a buffer too, so a vertex shader gets an output that a fragment shader reads and
++// it never writes, and Metal links the pipeline (highball#882, Detroit: Become Human). Highball adds a check in
++// add_interface_block() so that such a stage is padded only at locations with one of those three formats, which
++// only spike/patches/moltenvk-fragment-inputs.patch sends, and only under HB_MVK_LENIENT_INTERFACES=1. As
++// written, the PR also padded a tessellation evaluation shader's leftover outputs in every game (measured
++// 2026-12-26). This string lets Scripts/build-moltenvk.sh check that libMoltenVK carries the patch.
++__attribute__((used)) static const char hb_spirv_cross_fragment_inputs[] = "HIGHBALL spirv-cross fragment-inputs";
++
+ static const uint32_t k_unknown_location = ~0u;
+ static const uint32_t k_unknown_component = ~0u;
+ static const char *force_inline = "static inline __attribute__((always_inline))";
+@@ -4612,6 +4625,15 @@ uint32_t CompilerMSL::add_interface_block(StorageClass storage, bool patch)
+ 				type.basetype = SPIRType::UShort;
+ 				type.width = 16;
+ 				break;
++			case MSL_SHADER_VARIABLE_FORMAT_FLOAT32:
++				type.basetype = SPIRType::Float;
++				type.width = 32;
++				break;
++			case MSL_SHADER_VARIABLE_FORMAT_INT32:
++				type.basetype = SPIRType::Int;
++				type.width = 32;
++				break;
++			case MSL_SHADER_VARIABLE_FORMAT_UINT32:
+ 			case MSL_SHADER_VARIABLE_FORMAT_ANY32:
+ 			default:
+ 				type.basetype = SPIRType::UInt;
+@@ -4653,7 +4675,7 @@ uint32_t CompilerMSL::add_interface_block(StorageClass storage, bool patch)
+ 		}
+ 	}
+ 
+-	if (capture_output_to_buffer && storage == StorageClassOutput)
++	if (storage == StorageClassOutput && get_entry_point().model != ExecutionModelFragment)
+ 	{
+ 		// For captured output, add all inputs from the next stage to ensure
+ 		// the struct containing them is the correct size and layout. This is
+@@ -4664,6 +4686,13 @@ uint32_t CompilerMSL::add_interface_block(StorageClass storage, bool patch)
+ 			if (location_outputs_in_use.count(output.first.location) != 0)
+ 				continue;
+ 
++			// HIGHBALL spirv-cross fragment-inputs: in a stage that does not capture its output, pad only a
++			// location whose format names its type. Any other format gives the same MSL as before the patch.
++			if (!capture_output_to_buffer && output.second.format != MSL_SHADER_VARIABLE_FORMAT_FLOAT32 &&
++			    output.second.format != MSL_SHADER_VARIABLE_FORMAT_INT32 &&
++			    output.second.format != MSL_SHADER_VARIABLE_FORMAT_UINT32)
++				continue;
++
+ 			// Create a fake variable to put at the location.
+ 			uint32_t offset = ir.increase_bound_by(5);
+ 			uint32_t type_id = offset;
+@@ -4680,6 +4709,15 @@ uint32_t CompilerMSL::add_interface_block(StorageClass storage, bool patch)
+ 				type.basetype = SPIRType::UShort;
+ 				type.width = 16;
+ 				break;
++			case MSL_SHADER_VARIABLE_FORMAT_FLOAT32:
++				type.basetype = SPIRType::Float;
++				type.width = 32;
++				break;
++			case MSL_SHADER_VARIABLE_FORMAT_INT32:
++				type.basetype = SPIRType::Int;
++				type.width = 32;
++				break;
++			case MSL_SHADER_VARIABLE_FORMAT_UINT32:
+ 			case MSL_SHADER_VARIABLE_FORMAT_ANY32:
+ 			default:
+ 				type.basetype = SPIRType::UInt;
+diff --git a/spirv_msl.hpp b/spirv_msl.hpp
+index de8608f..ffc3b35 100644
+--- a/spirv_msl.hpp
++++ b/spirv_msl.hpp
+@@ -45,6 +45,9 @@ enum MSLShaderVariableFormat
+ 	MSL_SHADER_VARIABLE_FORMAT_UINT16 = 2,
+ 	MSL_SHADER_VARIABLE_FORMAT_ANY16 = 3,
+ 	MSL_SHADER_VARIABLE_FORMAT_ANY32 = 4,
++	MSL_SHADER_VARIABLE_FORMAT_FLOAT32 = 5,
++	MSL_SHADER_VARIABLE_FORMAT_INT32 = 6,
++	MSL_SHADER_VARIABLE_FORMAT_UINT32 = 7,
+ 
+ 	// Deprecated aliases.
+ 	MSL_VERTEX_FORMAT_OTHER = MSL_SHADER_VARIABLE_FORMAT_OTHER,
