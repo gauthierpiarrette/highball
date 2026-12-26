@@ -87,6 +87,57 @@ final class EngineAskCopyTests: EnglishCopyTestCase {
         ])
     }
 
+    /// A new environment on the same architecture also brings the Steam game installed here along as a clone
+    /// (AppState.createEnvironment), so every variant says so, as the other-architecture copy does. At 3849c98 all four
+    /// said the game had to be installed again (the review of 0.10.33).
+    func testASameArchitectureAskSaysTheGameComesAlong() throws {
+        let r36 = try manifest("x64-crossover26.3-r36")
+        for verified in [false, true] {
+            let recipe = try goddess(verified: verified)
+            let state = verified ? "verified on" : "set up for"
+            let asks = [0, 1, 2].map { GamePageCopy.engineAsk(recipe: recipe, manifest: r36, installed: true, others: $0, carriesGame: true, memoryMB: 65536) }
+            XCTAssertEqual(asks, [
+                "Drunken Goddess Reflux is \(state) the Wine 11.0 engine, and this environment is not on it. Moving this environment switches it there and keeps everything installed. The Windows setup re-runs when needed, which takes a minute or two. A new environment gets a Steam of its own, and the game installed here comes along without a new download or extra disk space.",
+                "Drunken Goddess Reflux is \(state) the Wine 11.0 engine, and this environment is not on it. A new environment leaves the other program installed here untouched, and the game installed here comes along without a new download or extra disk space. Moving this environment switches it there and keeps everything installed, but the other program installed here would then run on that engine too, which suits some games and not others. The Windows setup re-runs when needed, which takes a minute or two.",
+                "Drunken Goddess Reflux is \(state) the Wine 11.0 engine, and this environment is not on it. A new environment leaves the 2 other programs installed here untouched, and the game installed here comes along without a new download or extra disk space. Moving this environment switches it there and keeps everything installed, but the 2 other programs installed here would then run on that engine too, which suits some games and not others. The Windows setup re-runs when needed, which takes a minute or two.",
+            ])
+            for ask in asks { XCTAssertFalse(ask.contains(";"), ask) }
+            // Without a carry-over each variant reads as before.
+            XCTAssertTrue(GamePageCopy.engineAsk(recipe: recipe, manifest: r36, installed: true, others: 0, memoryMB: 65536)
+                .hasSuffix("A new environment starts empty, so the game has to be installed again."))
+            XCTAssertTrue(GamePageCopy.engineAsk(recipe: recipe, manifest: r36, installed: true, others: 2, memoryMB: 65536)
+                .contains("starts empty, so the game has to be installed again."))
+            // The download still comes with the move.
+            let download = GamePageCopy.engineAsk(recipe: recipe, manifest: r36, installed: false, others: 0, carriesGame: true, memoryMB: 65536)
+            XCTAssertTrue(download.contains("switches it there, after a download of about "), download)
+        }
+    }
+
+    /// The four carry-over variants have French and Chinese too.
+    func testTheSameArchitectureCarryOverIsTranslated() throws {
+        let r36 = try manifest("x64-crossover26.3-r36")
+        let variants = { try [false, true].flatMap { verified in
+            try [0, 2].map { GamePageCopy.engineAsk(recipe: try self.goddess(verified: verified), manifest: r36, installed: true, others: $0, carriesGame: true, memoryMB: 65536) }
+        } }
+        let english = try variants()
+        for language in ["fr", "zh-Hans"] {
+            var domain = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+            let restore = domain
+            domain["HighballLanguage"] = language
+            UserDefaults.standard.setVolatileDomain(domain, forName: UserDefaults.argumentDomain)
+            defer { UserDefaults.standard.setVolatileDomain(restore, forName: UserDefaults.argumentDomain) }
+            for (translated, en) in zip(try variants(), english) {
+                XCTAssertNotEqual(translated, en, language)
+                XCTAssertFalse(translated.contains("comes along"), translated)
+            }
+            // In French "le suit" after "l'autre programme installé ici" read as the game following that program.
+            if language == "fr" {
+                let one = GamePageCopy.engineAsk(recipe: try goddess(), manifest: r36, installed: true, others: 1, carriesGame: true, memoryMB: 65536)
+                XCTAssertTrue(one.contains("le jeu installé ici passe dans le nouvel environnement"), one)
+            }
+        }
+    }
+
     /// Every arm returns a key the Chinese dictionary has, verified or not: a key that lost a character falls back to
     /// English without a word, and Chinese players had these asks translated before.
     func testEveryArmIsTranslated() throws {

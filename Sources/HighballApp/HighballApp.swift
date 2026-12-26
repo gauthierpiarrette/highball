@@ -445,12 +445,10 @@ private extension View {
                isPresented: .init(get: { state.pendingD3DMetal != nil }, set: { if !$0 { state.pendingD3DMetal = nil } }),
                presenting: state.pendingD3DMetal) { pending in
             Button(L("Turn it on and play")) { state.enableD3DMetalAndPlay() }
-            if let other = GamePageCopy.otherWorkingRenderer(state.gameDB.entry(for: pending.item)) {
+            // A mode the row recorded as working, else the default mode when no row needs D3DMetal (#61 had no way out
+            // short of a new bottle), else none. A program that only has DirectX 12 gets vkd3d-proton or nothing.
+            if let other = pending.alternative(entry: state.gameDB.entry(for: pending.item)) {
                 Button(String(format: L("Play with %@"), GamePageCopy.plainName(other))) { state.playPendingD3DMetal(with: other) }
-            } else if state.gameDB.entry(for: pending.item)?.effectiveRenderer() != .d3dmetal {
-                // The ask came from the environment's setting, not a row that needs D3DMetal:
-                // the default mode is a real way out (#61 had none short of a new bottle).
-                Button(String(format: L("Play with %@"), GamePageCopy.plainName(.dxmt))) { state.playPendingD3DMetal(with: .dxmt) }
             }
             Button(L("Read Apple's licence")) {
                 state.licenseEngine = pending.engine
@@ -459,9 +457,7 @@ private extension View {
             }
             Button(L("Not now"), role: .cancel) { state.pendingD3DMetal = nil }
         } message: { pending in
-            let entry = state.gameDB.entry(for: pending.item)
-            Text(GamePageCopy.d3dMetalAsk(title: pending.item.title, entry: entry,
-                                          recipeRenderer: pending.bottle.settings.launchRenderer(for: entry)))
+            Text(pending.message(entry: state.gameDB.entry(for: pending.item)))
         }
     }
     @MainActor func engineAsk(_ state: AppState) -> some View {

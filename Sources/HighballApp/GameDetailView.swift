@@ -994,7 +994,7 @@ struct GameDetailView: View {
                 }
             }
             Divider()
-            Text(L("To play with the environment's own graphics mode instead, change it under Game settings below; Highball then leaves it alone for every game in that environment."))
+            Text(GamePageCopy.environmentModeWhy(fixMode: recipeRenderer))
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(.top, 8).frame(maxWidth: .infinity, alignment: .leading)

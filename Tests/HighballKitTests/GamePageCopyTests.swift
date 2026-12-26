@@ -109,6 +109,37 @@ final class GamePageCopyTests: EnglishCopyTestCase {
 }
 
 extension GamePageCopyTests {
+    /// An explicit environment mode holds for every game but one whose fix sets a mode of its own (Recipe.gameRenderer),
+    /// and the picker's caption and the Why these settings text say so. At 3849c98 both promised every game (the review
+    /// of 0.10.33).
+    func testTheEnvironmentModeCopyNamesTheFixException() {
+        let caption = GamePageCopy.environmentModeCaption(.dxvk, explicit: true)
+        XCTAssertEqual(caption, "DXVK (Vulkan on Metal) for every game in this environment, whatever the database says, except a game whose fix sets a mode of its own. A game that only has DirectX 12 still gets a mode that has it.")
+        XCTAssertEqual(GamePageCopy.environmentModeCaption(.dxvk, explicit: false),
+                       "The mode verified for each game; DXVK (Vulkan on Metal) for games without a verdict.", "Automatic reads as before")
+        let why = GamePageCopy.environmentModeWhy(fixMode: nil)
+        XCTAssertEqual(why, "To play with the environment's own graphics mode instead, change it under Game settings below. Highball then leaves it alone for every game in that environment, except a game whose fix sets a mode of its own.")
+        let fix = GamePageCopy.environmentModeWhy(fixMode: .d3dmetal)
+        XCTAssertEqual(fix, "This game's fix sets its own graphics mode, Apple's DirectX 12 support, and the environment's mode does not change it. To play with another mode, pick it under Mode for this game in Game settings below.")
+        for text in [caption, why, fix] { XCTAssertFalse(text.contains(";"), text) }
+    }
+
+    /// Each key is in both dictionaries. Comparing whole texts could not tell in Chinese, where the mode names put in
+    /// them are translated already, so an untranslated sentence still changed the text.
+    func testTheEnvironmentModeCopyIsTranslated() {
+        let keys = ["%@ for every game in this environment, whatever the database says, except a game whose fix sets a mode of its own. A game that only has DirectX 12 still gets a mode that has it.",
+                    "To play with the environment's own graphics mode instead, change it under Game settings below. Highball then leaves it alone for every game in that environment, except a game whose fix sets a mode of its own.",
+                    "This game's fix sets its own graphics mode, %@, and the environment's mode does not change it. To play with another mode, pick it under Mode for this game in Game settings below."]
+        // The keys the functions use (their English is checked word for word above).
+        XCTAssertEqual(GamePageCopy.environmentModeCaption(.dxvk, explicit: true), String(format: keys[0], GamePageCopy.plainName(.dxvk)))
+        XCTAssertEqual(GamePageCopy.environmentModeWhy(fixMode: nil), keys[1])
+        XCTAssertEqual(GamePageCopy.environmentModeWhy(fixMode: .d3dmetal), String(format: keys[2], GamePageCopy.plainName(.d3dmetal)))
+        for key in keys {
+            XCTAssertNotNil(L10n.fr[key], "fr: \(key)")
+            XCTAssertNotNil(L10n.zhHans[key], "zh-Hans: \(key)")
+        }
+    }
+
     func testD3DMetalAskConsequenceComesFromTheRow() throws {
         let only = try entry(#"{"id":"x","title":"X","steam_appid":1,"status":"verified-local","renderer":"d3dmetal"}"#)
         XCTAssertTrue(GamePageCopy.d3dMetalAsk(title: "X", entry: only).contains("no other graphics mode"))

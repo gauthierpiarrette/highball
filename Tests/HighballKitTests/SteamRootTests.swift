@@ -159,6 +159,30 @@ final class SteamRootTests: XCTestCase {
         XCTAssertEqual(SteamLibrary.resolve(windowsPath: data, driveC: env.driveC), #"C:\Program Files\Steam"#, "what RecipeRunner writes")
     }
 
+    /// A Program Files (x86)\Steam folder with no steam.exe in it beside the Steam in Program Files (a fix 0.10.32 applied
+    /// leaves steamapps/common/<game> there): the Steam recipe's NSIS folder still names Program Files\Steam, so the
+    /// installer repairs the Steam that holds the games. At 3849c98 the folder being there kept the value at (x86), and
+    /// the installer would have put an empty client in front of them (the review of 0.10.33).
+    func testTheNSISFolderFollowsSteamPastAnEmptyX86Folder() throws {
+        let env = try environment(x86: .none, x64: .truncated)
+        try FileManager.default.createDirectory(at: env.x86.appending(path: "steamapps/common/Game"), withIntermediateDirectories: true)
+        XCTAssertEqual(SteamLibrary.steamRoot(of: env.bottle), env.x64)
+        guard case let .registry(_, _, _, data) = try steamRecipe().steps.first(where: { if case .registry = $0 { return true } else { return false } })
+        else { return XCTFail("registry step") }
+        XCTAssertEqual(SteamLibrary.resolve(windowsPath: data, driveC: env.driveC), #"C:\Program Files\Steam"#, "what RecipeRunner writes")
+        XCTAssertEqual(SteamLibrary.resolve(windowsPath: data + "\\", driveC: env.driveC), #"C:\Program Files\Steam\"#)
+        XCTAssertEqual(SteamLibrary.resolve("Program Files (x86)/Steam", driveC: env.driveC).path, env.x64.path)
+        // A path under Steam keeps its rule: what is there is read where it is, what is not follows Steam.
+        XCTAssertEqual(SteamLibrary.resolve("Program Files (x86)/Steam/steamapps/common/Game", driveC: env.driveC),
+                       env.driveC.appending(path: "Program Files (x86)/Steam/steamapps/common/Game"))
+        XCTAssertEqual(SteamLibrary.resolve("Program Files (x86)/Steam/steamapps/common/Other", driveC: env.driveC).path,
+                       env.x64.appending(path: "steamapps/common/Other").path)
+        // With Steam in (x86), or none, the folder is the step's own.
+        for other in [try environment(x86: .whole, x64: .whole), try environment(x86: .truncated, x64: .whole), try environment(x86: .none, x64: .none)] {
+            XCTAssertEqual(SteamLibrary.resolve(windowsPath: data, driveC: other.driveC), data)
+        }
+    }
+
     /// `highball bottle ps --expect` judges a program against the pin whose folder it runs from:
     /// the Steam pin's, with sync off, for Steam's own processes in Program Files\Steam.
     func testSteamsProgramsInProgramFilesBelongToItsPin() throws {

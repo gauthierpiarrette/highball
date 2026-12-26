@@ -146,17 +146,22 @@ public enum SteamLibrary {
     /// A `drive_c`-relative path under Program Files (x86)\Steam, the folder recipes and Highball's
     /// pins name ("Program Files (x86)/Steam/steam.exe", a game's file in steamapps/common), in the
     /// Steam the environment has: the same path under Program Files\Steam when that is where its
-    /// installer put Steam and nothing is at the named path (highball#695). The Steam pin, a
-    /// launcher's installed check and a game's fix then find Steam where it is. Any other path, any
-    /// path that is there, a path that climbs out with `..`, and every path in an environment with
-    /// Steam in (x86) come back as `driveC` + `path`, as before.
+    /// installer put Steam and nothing is at the named path, or the path names the Steam folder
+    /// itself (highball#695). The Steam pin, a launcher's installed check and a game's fix then find
+    /// Steam where it is. Any other path, any path below the folder that is there, a path that climbs
+    /// out with `..`, and every path in an environment with Steam in (x86) come back as `driveC` +
+    /// `path`, as before.
     public static func resolve(_ path: String, driveC: URL) -> URL {
         let named = driveC.appending(path: path)
         guard let r = path.range(of: defaultFolder, options: [.anchored, .caseInsensitive]),
               r.upperBound == path.endIndex || path[r.upperBound] == "/" else { return named }
         let rest = path[r.upperBound...]
         guard !rest.split(separator: "/").contains("..") else { return named }
-        guard !FileManager.default.fileExists(atPath: named.path), installedFolder(driveC: driveC) == fallbackFolder else { return named }
+        // The Steam folder itself goes where steam.exe is, whatever is at the named folder: the Steam recipe's NSIS
+        // value names it, and a leftover (x86)\Steam with no steam.exe (a fix 0.10.32 applied can leave one) kept that
+        // value at (x86), away from the Steam whose games are in Program Files\Steam (the review of 0.10.33).
+        let folderItself = rest.allSatisfy { $0 == "/" }
+        guard folderItself || !FileManager.default.fileExists(atPath: named.path), installedFolder(driveC: driveC) == fallbackFolder else { return named }
         return driveC.appending(path: fallbackFolder + rest)
     }
 
@@ -462,5 +467,24 @@ public struct GameDB: Sendable {
         let normalized = Self.normalizedTitle(item.title)
         if let e = byTitle[normalized] { return e }
         return byCompactTitle[normalized.replacingOccurrences(of: " ", with: "")]
+    }
+
+    /// The row for an Epic copy, as its tile finds it (`entry(for:)`): the Epic app name, then the title. An Epic
+    /// launch looked the app name up alone, which most rows do not name, so the launch of Hogwarts Legacy or Cyberpunk
+    /// 2077 from Epic left out their fix's variables and the row's launch arguments (found by reading, the review of
+    /// 0.10.33).
+    public func entry(forEpicApp appName: String, title: String) -> GameDBEntry? {
+        entry(for: LibraryItem(source: .epic, id: "epic:\(appName)", title: title, bottleName: nil, installed: true, epicAppName: appName))
+    }
+
+    /// What an Epic launch adds to Legendary's own variables and arguments (AppState.epicPlay): the row its tile finds,
+    /// the variables that row's fix scoped to it in this environment (highball#198), and the row's launch arguments
+    /// then the player's from the game's page, as for Steam games. Epic games had no way to pass arguments short of
+    /// editing Legendary's config.ini by hand (a player on Discord, 2026-10-26).
+    public func epicLaunchExtras(app: String, title: String, settings: BottleSettings, playerArguments: [String],
+                                 osMajor: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion)
+        -> (row: GameDBEntry?, environment: [String: String], arguments: [String]) {
+        let row = entry(forEpicApp: app, title: title)
+        return (row, settings.environment(forGame: row?.id), (row?.effectiveLaunchArgs(osMajor: osMajor) ?? []) + playerArguments)
     }
 }

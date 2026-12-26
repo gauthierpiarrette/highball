@@ -879,7 +879,7 @@ final class AppState {
         }
     }
 
-    private func launch(_ item: LibraryItem, in bottle: Bottle, renderer: Renderer? = nil) {
+    private func launch(_ item: LibraryItem, in bottle: Bottle, renderer requested: Renderer? = nil) {
         // Resolve against the bottle after a fix has run. The first launch then sees the
         // same game mode as later ones, and a skipped or failed fix contributes no new mode.
         // An engine that cannot run it must not be found out by Wine (#61: a fix recipe had set
@@ -888,61 +888,66 @@ final class AppState {
         // the engine simply lacks degrades to one it has, and the log says so.
         let entry = gameDB.entry(for: item)
         let gameOverride = rendererOverride(for: item)
-        let pinMode = item.pinID.flatMap { id in bottle.settings.pins.first { $0.id == id }?.renderer }
-        var renderer = bottle.settings.launchRenderer(for: entry, requested: renderer, gameOverride: gameOverride, pin: pinMode)
+        let pinned = item.pinID.flatMap { id in bottle.settings.pins.first { $0.id == id } }
+        let pinMode = pinned?.renderer
+        // `renderer` is the request, `handed` the mode Play decided, the row's included (PlayMode). Every store was
+        // given `renderer`, so a row's mode reached the game page and the licence ask and never a launch but Steam's,
+        // which works the row out itself by app id. PlayMode.given(to:) says which one each launch gets.
+        var renderer = bottle.settings.launchRenderer(for: entry, requested: requested, gameOverride: gameOverride, pin: pinMode)
+        var handed = renderer
         if let engine = engine(for: bottle) {
-            var wanted = Renderer.choose(requested: renderer, gameOverride: gameOverride, row: entry?.effectiveRenderer(),
-                                         environmentExplicit: bottle.settings.rendererExplicit, pin: pinMode,
-                                         environment: bottle.settings.renderer, nativeVulkan: entry?.nativeVulkan == true)
             // A program that needs Direct3D 12 cannot run on DXMT, DXVK or Wine's Direct3D, so a
             // mode that has it takes over before the launch, and the log says so (Farming
             // Simulator 22 stopped at "Shader model 6.0 is required" on DXMT, highball#139;
             // Unreal 5 titles stop before their menu, highball#138). A per-game choice and a
             // row's verified mode stand; an environment's explicit mode stands too, except for a
             // program it cannot run at all (Forza Horizon 6 on a DXMT environment, 2026-10-06).
-            if let instead = Renderer.direct3D12TakeOver(chosen: wanted, requested: renderer, gameOverride: gameOverride,
-                                                         row: entry?.effectiveRenderer(), environmentExplicit: bottle.settings.rendererExplicit,
-                                                         nativeVulkan: entry?.nativeVulkan == true, engine: engine,
-                                                         programNeedsDirect3D12: { self.programNeedsDirect3D12(item) }) {
-                let kept = bottle.settings.rendererExplicit ? " \(bottle.name) keeps \(GamePageCopy.plainName(wanted)) for everything else." : ""
-                appendLog("\(item.title) needs Direct3D 12 and \(GamePageCopy.plainName(wanted)) has none, playing with \(GamePageCopy.plainName(instead)).\(kept)")
-                wanted = instead
-                renderer = instead
+            let mode = bottle.settings.playMode(for: entry, requested: requested, gameOverride: gameOverride, pin: pinMode,
+                                                engine: engine, programNeedsDirect3D12: { self.programNeedsDirect3D12(item) })
+            if case let .direct3D12(replacing) = mode.reason {
+                let kept = bottle.settings.rendererExplicit ? " \(bottle.name) keeps \(GamePageCopy.plainName(replacing)) for everything else." : ""
+                appendLog("\(item.title) needs Direct3D 12 and \(GamePageCopy.plainName(replacing)) has none, playing with \(GamePageCopy.plainName(mode.wanted)).\(kept)")
             }
-            switch wanted.availability(in: engine) {
+            renderer = mode.request
+            handed = mode.handed
+            switch mode.wanted.availability(in: engine) {
             case .available:
                 break
             case .needsLicence:
-                pendingD3DMetal = (item, bottle, engine)
+                pendingD3DMetal = D3DMetalAsk(item: item, engine: engine, reason: mode.reason,
+                                              programNeedsDirect3D12: { self.programNeedsDirect3D12(item) })
                 return
             case .notShipped, .needsMacOS:
                 // The mode the game's recipe names comes first: the per-game mode a player chose on another route
                 // follows the game to an engine that lacks it (D3DMetal, on the native arm64 line).
                 let named = [bottle.settings.launchRenderer(for: entry, pin: pinMode), fixRecipe(for: item)?.renderer]
                     .compactMap { $0 }.first { $0.availability(in: engine) == .available }
-                let instead = named ?? Renderer.fallback(for: wanted, in: engine)
-                appendLog("\(item.title): \(wanted.unavailableReason(in: engine) ?? "") Playing with \(GamePageCopy.plainName(instead)).")
+                let instead = named ?? Renderer.fallback(for: mode.wanted, in: engine)
+                appendLog("\(item.title): \(mode.wanted.unavailableReason(in: engine) ?? "") Playing with \(GamePageCopy.plainName(instead)).")
                 renderer = instead
+                handed = instead
             }
         }
         recordPlay(item)
         if !FunnelLog.records(in: paths.logs).contains(where: { $0.event == .firstLaunch }) { funnel(.firstLaunch) }
+        let playsAsGOGGame = pinned.map { gogItem(standingFor: $0, in: bottle) != nil } ?? false
+        let given = PlayMode.given(to: item.source, playsAsGOGGame: playsAsGOGGame, request: renderer, handed: handed)
         switch item.source {
         case .steam:
             guard let game = (gamesByBottle[bottle.name] ?? []).first(where: { $0.appid == item.steamAppID }) else { return }
-            launchGame(game, in: bottle, renderer: renderer)
+            launchGame(game, in: bottle, renderer: given)
         case .epic:
             guard let game = epicOwned.first(where: { $0.app_name == item.epicAppName }) else { return }
-            epicPlay(game, in: bottle, renderer: renderer,
+            epicPlay(game, in: bottle, renderer: given,
                      throughEpicLauncherStandIn: fixRecipe(for: item)?.requires?.contains("rockstar") == true)
         case .gog:
-            gogPlay(item, in: bottle, renderer: renderer)
+            gogPlay(item, in: bottle, renderer: given)
         case .pin:
-            guard let pin = bottle.settings.pins.first(where: { $0.id == item.pinID }) else { return }
-            launch(pin: pin.launching(with: renderer), in: bottle)
+            guard let pin = pinned else { return }
+            launch(pin: pin.launching(with: given), in: bottle)
         case .battlenet:
             guard let game = battleNetGame(for: item, in: bottle.name) else { return }
-            launchBattleNetGame(game, item: item, in: bottle, renderer: renderer)
+            launchBattleNetGame(game, item: item, in: bottle, renderer: given)
         }
     }
 
@@ -1952,7 +1957,8 @@ final class AppState {
     /// A game the row says needs D3DMetal, on an engine where it is not enabled yet: Play asks
     /// once, in context, with the consequence from the row (UX plan §3.5, canvas "Asked in
     /// context"). Nothing downloads; the files are in the engine and accepting flips the flag.
-    var pendingD3DMetal: (item: LibraryItem, bottle: Bottle, engine: InstalledEngine)?
+    /// Its message and its other mode both come from why Play wants D3DMetal (D3DMetalAsk).
+    var pendingD3DMetal: D3DMetalAsk?
 
     /// A launcher whose recipe names another engine (the EA app needs the Wine 11 tree, #60),
     /// about to be installed into an environment on a different Wine build. Nothing downloads
@@ -2262,15 +2268,15 @@ final class AppState {
     }
 
     func enableD3DMetalAndPlay() {
-        guard let (item, _, engine) = pendingD3DMetal else { return }
+        guard let pending = pendingD3DMetal else { return }
         pendingD3DMetal = nil
-        acceptGPTK(engine: engine)
-        play(item, renderer: .d3dmetal)   // through play, so a fix recipe still applies
+        acceptGPTK(engine: pending.engine)
+        play(pending.item, renderer: .d3dmetal)   // through play, so a fix recipe still applies
     }
 
     /// The other graphics mode the row recorded as working, when the person declines D3DMetal.
     func playPendingD3DMetal(with renderer: Renderer) {
-        guard let (item, _, _) = pendingD3DMetal else { return }
+        guard let item = pendingD3DMetal?.item else { return }
         pendingD3DMetal = nil
         play(item, renderer: renderer)
     }
@@ -3391,14 +3397,15 @@ final class AppState {
         // The Programs list can start the pin directly, without going through Play.
         let item = libraryItems.first { $0.pinID == pin.id }
         let entry = item.flatMap { gameDB.entry(for: $0) }
-        let pin = pin.launching(with: bottle.settings.launchRenderer(for: entry, requested: pin.renderer,
-                                                                    gameOverride: item.flatMap { rendererOverride(for: $0) }))
+        let mode = bottle.settings.programMode(for: entry, own: pin.renderer, gameOverride: item.flatMap { rendererOverride(for: $0) })
+        let pin = pin.launching(with: mode.renderer)
         // A pinned program's own mode behind an unaccepted licence gets the same ask as a game's
         // (#61); the runner degrades any other mode the engine lacks, with a note.
         if let wanted = pin.renderer ?? Optional(bottle.settings.renderer),
            case .needsLicence = wanted.availability(in: engine),
            let item {
-            pendingD3DMetal = (item, bottle, engine)
+            pendingD3DMetal = D3DMetalAsk(item: item, engine: engine, reason: mode.reason,
+                                          programNeedsDirect3D12: { self.programNeedsDirect3D12(item) })
             return
         }
         guard !launchingPins.contains(pin.id) else {
@@ -3656,8 +3663,9 @@ final class AppState {
         let steam = SteamLibrary.steamExecutable(of: bottle)
         let entry = gameDB[game.appid]
         // A mode the user set on the environment is respected, as the page promises; the row's
-        // verified mode applies otherwise, and a forced mode (the D3DMetal ask) beats both.
-        let renderer = preferred ?? (bottle.settings.rendererExplicit ? nil : entry?.effectiveRenderer())
+        // verified mode applies otherwise, and a forced mode (the D3DMetal ask) beats both. The
+        // same rule as every other store's launch (PlayMode), with the row found by app id.
+        let renderer = bottle.settings.runnerRenderer(request: preferred, row: entry?.effectiveRenderer())
         // Per-game launch args ride the db (e.g. windowed for legacy CS:GO on macOS 26, #21), then
         // the ones the player set on the game's page (highball#236).
         let extraArgs = (entry?.effectiveLaunchArgs() ?? []) + (libraryLaunchArgs["steam:\(game.appid)"] ?? [])
@@ -4828,13 +4836,13 @@ final class AppState {
                     appendLog("\(game.app_title): this build has no EpicGamesLauncher.exe stand-in, the Rockstar launcher may not accept the Epic copy")
                 }
             }
-            // The variables this game's recipe scoped to it (highball#198), on top of Legendary's.
-            let row = gameDB.byEpicAppName[game.app_name]
-            let gameEnvironment = bottle.settings.environment(forGame: row?.id)
-            // The row's launch arguments, then the ones the player set on the game's page, after
-            // Legendary's, as for Steam games. Epic games had no way to pass any short of editing
-            // Legendary's config.ini by hand (a player on Discord, 2026-10-26).
-            arguments += (row?.effectiveLaunchArgs() ?? []) + (libraryLaunchArgs["epic:\(game.app_name)"] ?? [])
+            // The variables this game's recipe scoped to it and the row's launch arguments, then the player's, on top
+            // of Legendary's (GameDB.epicLaunchExtras).
+            let extras = gameDB.epicLaunchExtras(app: game.app_name, title: game.app_title, settings: bottle.settings,
+                                                 playerArguments: libraryLaunchArgs["epic:\(game.app_name)"] ?? [])
+            let row = extras.row
+            let gameEnvironment = extras.environment
+            arguments += extras.arguments
             watchedLaunch(box) {
                 try await runner.start(executable, arguments: arguments,
                                        renderer: renderer, extraEnvironment: info.environment.merging(gameEnvironment) { _, new in new },
