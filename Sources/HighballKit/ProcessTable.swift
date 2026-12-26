@@ -1,6 +1,32 @@
 import Foundation
 import Darwin
 
+/// One process as seen from outside: its command line as the kernel holds it (for a Wine process,
+/// the Windows command line split into words, Wine's build_argv), its working directory, and
+/// whether it is a Wine process. Wine sets a program's Unix working directory once, when it
+/// creates the process: the Windows current directory it is given, its parent's when none is
+/// (ntdll's get_unix_curdir and spawn_process). A later change of the Windows current directory
+/// leaves it where it was (cmd after `cd /d` kept its first one, measured), and it moves only for
+/// a moment, to list a folder. So a game started by its bare file name from its own folder works
+/// in that folder.
+public struct ProcessFacts: Sendable, Equatable {
+    public let pid: pid_t
+    public let arguments: [String]
+    /// As the kernel reports it, every link resolved (`/private/var`, not `/var`). Nil when it
+    /// could not be read.
+    public let workingDirectory: String?
+    /// Whether its environment names a Wine prefix. Every Wine process of an environment Highball
+    /// started does, since Wine hands its Unix environment on to every program it starts, games
+    /// started by Steam included. False for a process whose environment the kernel hides (Apple's
+    /// own programs, a shell in Terminal) or that has no WINEPREFIX: it belongs to the environment
+    /// only by working in it (ProcessTable.belongs), and is never a game by its folder.
+    public let isWine: Bool
+
+    public init(pid: pid_t, arguments: [String], workingDirectory: String?, isWine: Bool) {
+        self.pid = pid; self.arguments = arguments; self.workingDirectory = workingDirectory; self.isWine = isWine
+    }
+}
+
 /// The processes of a Wine prefix, seen from outside, and how to end them.
 ///
 /// `wineserver -k` asks the server to kill its clients, and the server does so by signalling
@@ -80,16 +106,33 @@ public enum ProcessTable {
         matchingProcesses(in: [prefix]) { _ in true }[prefix]?.map(\.pid) ?? []
     }
 
+    /// The prefix's processes with their command line and working directory, from the one
+    /// enumeration `processes(ofPrefix:)` makes, for telling a game's processes apart
+    /// (SessionWatch.isGameProcess). Nothing more is read per process than before.
+    public static func facts(ofPrefix prefix: URL) -> [ProcessFacts] {
+        (matchingProcesses(in: [prefix]) { _ in true }[prefix] ?? []).map { match in
+            ProcessFacts(pid: match.pid, arguments: match.arguments, workingDirectory: match.workingDirectory,
+                         isWine: !(match.environment["WINEPREFIX"] ?? "").isEmpty)
+        }
+    }
+
+    /// A process `matchingProcesses` matched to a prefix, with what it read of it on the way.
+    struct Match {
+        let pid: pid_t
+        let environment: [String: String]
+        let arguments: [String]
+        let workingDirectory: String
+    }
+
     /// Match selected processes to all prefixes from one system enumeration. Read each command
     /// line once and resolve its working directory only when it has no explicit WINEPREFIX.
-    static func matchingProcesses(in prefixes: [URL], including: (String?) -> Bool)
-        -> [URL: [(pid: pid_t, environment: [String: String])]] {
+    static func matchingProcesses(in prefixes: [URL], including: (String?) -> Bool) -> [URL: [Match]] {
         guard !prefixes.isEmpty else { return [:] }
         let roots = Set(prefixes).map { (url: $0, path: canonical($0.path),
                                     server: serverDirectory(forPrefix: $0).map { canonical($0.path) }) }
         let me = getpid()
         var resolved: [String: String] = [:]
-        var matches: [URL: [(pid: pid_t, environment: [String: String])]] = [:]
+        var matches: [URL: [Match]] = [:]
         for pid in allPIDs() where pid != me {
             guard let cwd = workingDirectory(of: pid) else { continue }
             let info = commandLineAndEnvironment(of: pid)
@@ -105,7 +148,8 @@ public enum ProcessTable {
             let fallback = declared == nil ? canonical(cwd) : nil
             for root in roots where belongs(environmentPrefix: declared, workingDirectory: fallback,
                                             toPrefix: root.path, serverDirectory: root.server) {
-                matches[root.url, default: []].append((pid, environment))
+                matches[root.url, default: []].append(Match(pid: pid, environment: environment, arguments: info?.arguments ?? [],
+                                                            workingDirectory: cwd))
             }
         }
         return matches
@@ -121,14 +165,46 @@ public enum ProcessTable {
         guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return nil }
         var buf = [UInt8](repeating: 0, count: size)
         guard sysctl(&mib, 3, &buf, &size, nil, 0) == 0 else { return nil }
-        let argc = Int(buf.withUnsafeBytes { $0.load(as: Int32.self) })
-        let strings = buf[MemoryLayout<Int32>.size...].split(separator: 0, omittingEmptySubsequences: true)
-            .map { String(decoding: $0, as: UTF8.self) }
-        guard strings.count >= 1 + argc else { return nil }
-        // Layout: executable path, argv[0..argc), then the environment.
-        let arguments = Array(strings[1..<(1 + argc)])
+        return commandLineAndEnvironment(procargs: size < buf.count ? Array(buf.prefix(size)) : buf)
+    }
+
+    /// The `KERN_PROCARGS2` bytes read in order: argc as an Int32, the executable path and the NULs
+    /// that pad it, argc strings, then the environment. An empty argument is kept where it stands.
+    /// Wine leaves a hole there: its loader moves the program's command line left over its own
+    /// path and zero fills the rest (ntdll's rebuild_argv), so the kernel's argc counts one string
+    /// more than the program has, and some 125 NULs sit before the environment. Split at every
+    /// NUL, the first environment entry came back as the last argument and was missing from the
+    /// environment (`["ProbeGame.exe", "COMMAND_MODE=unix2003"]` on Wine 10 r30 and Wine 11 r35),
+    /// and a WINEPREFIX that came first made a Wine process look like none (`ping -n 150 127.0.0.1`
+    /// read as five arguments, the fifth `WINEPREFIX=...`, Wine 10 r30, 2026-12-26). Empty
+    /// arguments at the end are dropped, entries without `=` left out of the environment. Nil for
+    /// a buffer that ends before its arguments do. Pure, so it is tested on bytes.
+    static func commandLineAndEnvironment(procargs bytes: [UInt8]) -> (arguments: [String], environment: [String: String])? {
+        let start = MemoryLayout<Int32>.size
+        guard bytes.count > start else { return nil }
+        let argc = Int(bytes.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) })
+        guard argc >= 0 else { return nil }
+        var at = start
+        // The string at `at`, up to its NUL or the end of the buffer, and `at` past it.
+        func string() -> String? {
+            guard at < bytes.count else { return nil }
+            let end = bytes[at...].firstIndex(of: 0) ?? bytes.count
+            defer { at = end + 1 }
+            return String(decoding: bytes[at..<end], as: UTF8.self)
+        }
+        func skipNULs() { while at < bytes.count, bytes[at] == 0 { at += 1 } }
+        guard string() != nil else { return nil }   // the executable path
+        skipNULs()
+        var arguments: [String] = []
+        for _ in 0..<argc {
+            guard let argument = string() else { return nil }
+            arguments.append(argument)
+        }
+        while arguments.last?.isEmpty == true { arguments.removeLast() }
         var environment: [String: String] = [:]
-        for entry in strings.dropFirst(1 + argc) {
+        while true {
+            skipNULs()
+            guard let entry = string() else { break }
             guard let eq = entry.firstIndex(of: "=") else { continue }
             environment[String(entry[..<eq])] = String(entry[entry.index(after: eq)...])
         }

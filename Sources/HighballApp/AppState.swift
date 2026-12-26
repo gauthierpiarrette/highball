@@ -3231,32 +3231,37 @@ final class AppState {
 
     func session(forAppID appid: Int) -> GameSession? { runningSessions.first { $0.appid == appid } }
 
-    private func beginSession(_ session: GameSession, processList: String) {
+    private func beginSession(_ session: GameSession, processList: String, processFacts: [ProcessFacts] = []) {
+        // A game whose install folder is known is also followed by its environment's processes,
+        // working directory included, so one its launcher started and left, or one started again
+        // by its bare file name, keeps its session (highball#879, GameWatch, SessionWatch.isGameProcess).
+        let environment = bottles.first { $0.name == session.bottleName }?.url
         runningSessions.append(session)
         appendLog("\(session.title) is running")
         bringForwardWhenItDraws(session)
         moveToChosenDisplay(session)
         if !FunnelLog.records(in: paths.logs).contains(where: { $0.event == .firstGameProcess }) { funnel(.firstGameProcess) }
         sessionWatchers[session.id] = Task.detached { [weak self] in
+            // The game's program names, learned while its folder shows on the command line, so a
+            // relaunch that carries only the file name still counts (SessionWatch.programNames).
+            var watch = GameWatch(session, prefix: environment)
+            let first = SessionWatch.Sighting(ps: processList, processes: processFacts)
+            watch.learn(from: first)
             if let prefix = await self?.discordEnvironmentPrefix(for: session),
-               let env = DiscordSessions.environment(for: session, prefix: prefix, processList: processList) {
+               let env = DiscordSessions.environment(for: session, prefix: prefix, seen: first, names: watch.names) {
                 await self?.rememberDiscordEnvironment(env, for: session)
             }
             // A game that is gone for two consecutive checks has ended; one miss can be a
             // process table read racing a restart (some games relaunch themselves once).
             // Detached: the `ps` behind isAlive must never run on the main thread.
-            // The game's program names, learned while its folder shows on the command line, so a
-            // relaunch that carries only the file name still counts (SessionWatch.programNames).
             var misses = 0
-            var names = SessionWatch.programNames(session, ps: processList)
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(5))
-                let processes = SessionWatch.currentProcessList()
-                names.formUnion(SessionWatch.programNames(session, ps: processes))
-                if SessionWatch.isAlive(session, names: names, ps: processes) {
+                let seen = watch.look()
+                if watch.sees(seen) {
                     misses = 0
                     if let prefix = await self?.discordEnvironmentPrefix(for: session),
-                       let env = DiscordSessions.environment(for: session, prefix: prefix, processList: processes) {
+                       let env = DiscordSessions.environment(for: session, prefix: prefix, seen: seen, names: watch.names) {
                         await self?.rememberDiscordEnvironment(env, for: session)
                     }
                     await self?.startDiscordWatch()
@@ -3725,6 +3730,10 @@ final class AppState {
                 }
             }
             let note = headerNote, servedRenderer = served
+            // The game counts by its command line or by working in its folder: Synergia Demo's
+            // Ren'Py launcher starts the game with doubled backslashes and exits (highball#879).
+            let folders = await Task.detached { SessionWatch.folders(folder) }.value
+            let watch = GameWatch(rule: GameProcessRule(markers: markers, folders: folders), prefix: bottle.url)
             // What the wait looks for, in Details: a launch that never saw a running game left
             // nothing to tell which folder name it watched (highball#629, a demo whose folder is
             // named in Chinese, which ps printed as escapes until 0.10.31, SessionWatchSteamFolderTests).
@@ -3739,9 +3748,10 @@ final class AppState {
                 try await runner.start(steam, arguments: ["-silent", "-applaunch", String(game.appid)] + extraArgs, renderer: renderer, extraEnvironment: gameEnvironment, headerNote: note, onOutput: log)
             }
             let handedOff = try await awaitHandoff(box, program: game.name, timeout: 360, exitEndsWait: false) {
-                let processes = await Self.processList()
-                box.processList = processes
-                return SessionWatch.isAlive(markers: markers, ps: processes)
+                let seen = await Task.detached { watch.look() }.value
+                box.processList = seen.ps
+                box.processFacts = seen.processes
+                return watch.runs(in: seen)
             } crashed: { result in
                 let current = servedRenderer
                 self.crashSuggestion = CrashSuggestion(program: game.name, bottleName: bottle.name,
@@ -3750,9 +3760,9 @@ final class AppState {
                                                        alternateEngine: self.alternateEngine(for: bottle), itemID: "steam:\(game.appid)")
             }
             guard handedOff else { return }
-            beginSession(GameSession(title: game.name, bottleName: bottle.name, appid: game.appid, markers: markers,
+            beginSession(GameSession(title: game.name, bottleName: bottle.name, appid: game.appid, rule: watch.rule,
                                      renderer: servedRenderer.rawValue, libraryID: "steam:\(game.appid)", startNotice: entry?.startNotice,
-                                     startNoticeMinutes: entry?.startNoticeMinutes), processList: box.processList)
+                                     startNoticeMinutes: entry?.startNoticeMinutes), processList: box.processList, processFacts: box.processFacts)
         }
     }
 
@@ -3821,6 +3831,8 @@ final class AppState {
         var handedOff = false
         /// The existing launch liveness check supplies this; Discord does not run another scan.
         var processList = ""
+        /// The environment's processes the last check read, for a wait that knows the game's folder.
+        var processFacts: [ProcessFacts] = []
     }
 
     private func watchedLaunch(_ box: LaunchOutcome, _ body: @escaping @Sendable () async throws -> LaunchResult) {
