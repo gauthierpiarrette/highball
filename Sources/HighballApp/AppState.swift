@@ -3725,8 +3725,9 @@ final class AppState {
                 }
             }
             let note = headerNote, servedRenderer = served
-            // What the wait looks for, in Details: a launch that never saw a running game, cured
-            // by reopening Highball, left nothing to tell which folder name it watched (highball#629).
+            // What the wait looks for, in Details: a launch that never saw a running game left
+            // nothing to tell which folder name it watched (highball#629, a demo whose folder is
+            // named in Chinese, which ps printed as escapes until 0.10.31, SessionWatchSteamFolderTests).
             await MainActor.run {
                 self.appendLog(game.installdir.isEmpty
                     ? "\(game.name): Steam's record of it names no install folder, so its process can't be recognized"
