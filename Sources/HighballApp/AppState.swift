@@ -1062,6 +1062,12 @@ final class AppState {
         rebuildLibrary()
     }
 
+    /// The environment the player chose for a game in the engine ask becomes its home (LibraryStore.makeHome), so the
+    /// tile, the game page and Play go there from now on. Not a play: the date the library shows stays.
+    private func makeHome(_ item: LibraryItem, in environment: String) {
+        libraryPlays[item.id] = libraryStore.makeHome(id: item.id, bottle: environment, shownLastPlayed: item.lastPlayed)
+    }
+
     // Custom covers (Phase 3): local images only, chosen by the user.
     var coverStore: CoverStore { CoverStore(paths: paths) }
     /// Bumped when a cover changes so tiles reload their local image.
@@ -2164,7 +2170,16 @@ final class AppState {
                     }
                 }
             }
-            await MainActor.run { self.selectedBottle = name }
+            await MainActor.run {
+                // The game Play started for lives here from now on, carried over or still to install, as with an
+                // environment that fits (useEnvironment). Without the record the library kept it where it was last
+                // played, so the next Play from its page went back to the old environment, and for a preview route
+                // launched it there on the old route without a word (highball-db#983). A home holding no copy yet
+                // counts once this Steam installs the game (LibraryIndex.build). RouteSwitchHomeTests holds the
+                // library side. Nothing tests this call, since the app target has no tests, so keep it here.
+                if let item, item.source == .steam { self.makeHome(item, in: bottle.name) }
+                self.selectedBottle = name
+            }
         }
     }
 
@@ -2207,9 +2222,7 @@ final class AppState {
         // The chosen environment becomes the game's home. The library put the game wherever it was
         // last played, so the next Play went back to the environment on the wrong engine and the
         // same ask came up every time (highball#537).
-        let lastPlayed = libraryPlays[item.id]?.lastPlayedAt ?? Date()
-        libraryStore.recordPlay(id: item.id, bottle: env.name, date: lastPlayed)
-        libraryPlays[item.id] = LibraryStore.PlayRecord(lastPlayedAt: lastPlayed, bottle: env.name)
+        makeHome(item, in: env.name)
         // A Steam game installed where Play started comes along as a clone, as it does into a new
         // environment, instead of being handed to that environment's Steam to download again.
         let source = bottles.first { $0.name == item.bottleName && $0.name != env.name }
