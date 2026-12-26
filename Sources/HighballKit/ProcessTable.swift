@@ -257,14 +257,68 @@ public enum ProcessTable {
             || (file.deletingLastPathComponent as NSString).lastPathComponent.hasPrefix("winetemp-")
     }
 
-    /// The wineserver currently serving a prefix, if one runs: its working directory is the
-    /// prefix's server directory.
+    /// The wineserver currently serving a prefix, if one runs: the process holding the write lock
+    /// on `lock` in the prefix's server directory, which is how Wine's own `wineserver -k` finds
+    /// it (kill_lock_owner in server/request.c). The working directory alone does not tell.
+    /// `wineserver -k` and `wineserver -w` move into the server directory too, the second for as
+    /// long as it waits, and the kernel lists a newer process first, so a waiting helper came
+    /// back as the server and `liveServerSync` and `liveServerEnvironment` read the helper's
+    /// environment (highball#862, measured with the r35 engine's wineserver). Asking the lock is
+    /// one open and one fcntl, cheaper than the process scan it replaces whenever a server runs.
+    /// When nobody holds the lock (no server, or one that has not taken it yet) the working
+    /// directory decides as before, with the helpers left out.
     public static func liveServer(forPrefix prefix: URL) -> pid_t? {
         guard let server = serverDirectory(forPrefix: prefix).map({ canonical($0.path) }) else { return nil }
+        return liveServer(inServerDirectory: server)
+    }
+
+    /// `liveServer(forPrefix:)` for a server directory in canonical form, as `liveServer(forPrefix:)`
+    /// passes it, so a test can give it a directory of its own.
+    static func liveServer(inServerDirectory server: String) -> pid_t? {
+        if let owner = serverLockOwner(inServerDirectory: server) { return owner }
         let me = getpid()
         return allPIDs().first { pid in
-            guard pid != me, let cwd = workingDirectory(of: pid) else { return false }
-            return canonical(cwd) == server
+            guard pid != me, let cwd = workingDirectory(of: pid), canonical(cwd) == server else { return false }
+            return !isServerHelper(arguments: commandLineAndEnvironment(of: pid)?.arguments ?? [])
+        }
+    }
+
+    /// The process holding the server's lock, nil when nobody holds it or there is no lock file.
+    /// The server locks the file's first byte for writing and keeps it until it exits, so a
+    /// query for a write lock there names it, the request Wine's `wineserver -k` makes. The
+    /// query takes no lock, and a file opened read only is enough for it on macOS, where a
+    /// read-only and a write-only descriptor named a child holding the lock alike (measured
+    /// 2026-12-26). Highball holds no lock on the file, so closing it releases nothing.
+    static func serverLockOwner(inServerDirectory server: String) -> pid_t? {
+        let fd = open(server + "/lock", O_RDONLY | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var query = flock()
+        query.l_type = Int16(F_WRLCK)
+        query.l_whence = Int16(SEEK_SET)
+        query.l_start = 0
+        query.l_len = 1
+        guard fcntl(fd, F_GETLK, &query) != -1, query.l_type == Int16(F_WRLCK), query.l_pid > 0 else { return nil }
+        return query.l_pid
+    }
+
+    /// Whether a process in a server directory is a `wineserver` asked to stop the server or wait
+    /// for it, rather than the server. Wine reads `-k` with a signal joined on (`-k9`), `--kill`
+    /// with one after `=`, a long switch cut short while it stays unambiguous (`--ki`), and short
+    /// switches run together (`-fk`), where the optional argument of `-d`, `-k` or `-p` takes the
+    /// rest of the word (parse_options in server/main.c), so each counts here. Pure.
+    static func isServerHelper(arguments: [String]) -> Bool {
+        arguments.dropFirst().contains { argument in
+            if argument.hasPrefix("--") {
+                let name = argument.dropFirst(2).prefix(while: { $0 != "=" })
+                return !name.isEmpty && ("kill".hasPrefix(name) || "wait".hasPrefix(name))
+            }
+            guard argument.hasPrefix("-") else { return false }
+            for letter in argument.dropFirst() {
+                if letter == "k" || letter == "w" { return true }
+                if letter == "d" || letter == "p" { return false }
+            }
+            return false
         }
     }
 
