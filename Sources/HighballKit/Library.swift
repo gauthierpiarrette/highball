@@ -732,6 +732,21 @@ public struct LibraryStore: Sendable {
         save(shape)
     }
 
+    /// Makes `bottle` the environment a game plays in from now on, the one the player chose for it in the engine ask:
+    /// an environment already on the right engine, or the new one made for the game. The library homes a game where it
+    /// was last played (LibraryIndex.build), so without this record the tile, the game page and the next Play went
+    /// back to the environment the player had just left (highball#537 for the first, highball-db#983 for the new one).
+    /// Choosing is not playing: the date stays the record's own, else the one the library shows (`shownLastPlayed`,
+    /// Steam's for a game Highball never launched), and only a game with neither gets `now`, since a record needs one.
+    @discardableResult
+    public func makeHome(id: String, bottle: String, shownLastPlayed: Date? = nil, now: Date = Date()) -> PlayRecord {
+        var shape = loadShape()
+        let record = PlayRecord(lastPlayedAt: shape.items[id]?.lastPlayedAt ?? shownLastPlayed ?? now, bottle: bottle)
+        shape.items[id] = record
+        save(shape)
+        return record
+    }
+
     public func recordPlay(id: String, bottle: String?, date: Date = Date()) {
         var shape = loadShape()
         shape.items[id] = PlayRecord(lastPlayedAt: date, bottle: bottle)
