@@ -192,8 +192,10 @@ public struct Recipe: Codable, Sendable, Identifiable {
     /// whose environment was stopped from Highball, so the recipe was recorded, and the launcher's
     /// tile said Open over a client that wasn't there and never offered the installer again
     /// (highball#861, the EA app). Links a Windows installer made are followed (the EA app's
-    /// EA Desktop\EA Desktop, see `Pin.executableURL`). Game and tweak recipes pin programs their
-    /// installer doesn't make, so only launchers with an installer step are checked.
+    /// EA Desktop\EA Desktop, see `Pin.executableURL`), and so is a Steam its installer put in
+    /// Program Files instead of Program Files (x86) (`Pin.launchURL`, highball#695). Game and tweak
+    /// recipes pin programs their installer doesn't make, so only launchers with an installer step
+    /// are checked.
     public func missingLauncherPrograms(driveC: URL) -> [String] {
         guard kind == .launcher, steps.contains(where: { if case .installer = $0 { return true } else { return false } }) else { return [] }
         return steps.compactMap { step in
@@ -210,19 +212,23 @@ public struct Recipe: Codable, Sendable, Identifiable {
     /// the game never reads. When the game's Steam manifest puts it in another library, the file
     /// goes into the game's folder there. The manifest decides, not a folder on C: the old
     /// behaviour left one behind for every game it missed. Every other path, and every game in
-    /// the environment's own library, lands where the step says, as before.
+    /// the environment's own library, lands where the step says, as before, under Program Files
+    /// rather than Program Files (x86) when that is where the environment's Steam is
+    /// (`SteamLibrary.resolve`, highball#695).
     public static func target(of path: String, driveC: URL, steamGames: [SteamGame]) -> URL {
         // ${user} is the Mac's short user name, the name Wine gives the folder under drive_c/users: a game's
         // settings live in there (Forza Horizon 6's, in AppData/Local).
         let path = path.replacingOccurrences(of: "${user}", with: NSUserName())
-        let standard = driveC.appending(path: path)
-        let steam = "Program Files (x86)/Steam", common = "\(steam)/steamapps/common/"
+        let standard = SteamLibrary.resolve(path, driveC: driveC)
+        let common = "\(SteamLibrary.defaultFolder)/steamapps/common/"
         guard path.hasPrefix(common) else { return standard }
         let parts = path.dropFirst(common.count).split(separator: "/", maxSplits: 1).map(String.init)
+        // The environment's own library is the installed Steam's folder (`steamFolder`): Program
+        // Files (x86)\Steam as before, or Program Files\Steam when Steam is only there.
         guard parts.count == 2, parts[0] != "..", !parts[1].split(separator: "/").contains(where: { $0 == ".." }),
               let game = steamGames.first(where: { $0.installdir.caseInsensitiveCompare(parts[0]) == .orderedSame }),
               let library = game.libraryRoot, let folder = game.installFolder,
-              library.standardizedFileURL.path != driveC.appending(path: steam).standardizedFileURL.path,
+              library.standardizedFileURL.path != SteamLibrary.steamFolder(driveC: driveC).standardizedFileURL.path,
               FileManager.default.fileExists(atPath: folder.path) else { return standard }
         return folder.appending(path: parts[1])
     }
@@ -232,17 +238,20 @@ public struct Recipe: Codable, Sendable, Identifiable {
     /// <game>\12on7\d3d12` = ""), names the game's folder in another Steam library when its manifest
     /// puts it there, as `target(of:)` does for files: Steam starts the game from that library's
     /// Windows path (`D:\SteamLibrary`), and Wine matches an override against the path a program
-    /// loads. Every other name is left as the step wrote it.
+    /// loads. A name under Program Files (x86)\Steam names Program Files\Steam when the environment's
+    /// Steam is there (`SteamLibrary.resolve(windowsPath:)`, highball#695). Every other name is left
+    /// as the step wrote it.
     public static func registryName(_ name: String, bottleURL: URL, steamGames: [SteamGame]) -> String {
+        let own = SteamLibrary.resolve(windowsPath: name, driveC: bottleURL.appending(path: "drive_c", directoryHint: .isDirectory))
         let common = #"C:\Program Files (x86)\Steam\steamapps\common\"#
-        guard name.count > common.count, name.prefix(common.count).caseInsensitiveCompare(common) == .orderedSame else { return name }
+        guard name.count > common.count, name.prefix(common.count).caseInsensitiveCompare(common) == .orderedSame else { return own }
         let rest = name.dropFirst(common.count)
-        guard let slash = rest.firstIndex(of: "\\") else { return name }
+        guard let slash = rest.firstIndex(of: "\\") else { return own }
         let installdir = String(rest[..<slash])
         guard installdir != "..", !rest.split(separator: "\\").contains(where: { $0 == ".." }),
               let game = steamGames.first(where: { $0.installdir.caseInsensitiveCompare(installdir) == .orderedSame }),
               let library = game.libraryRoot,
-              let windows = SteamLibrary.windowsLibraryPath(of: library, bottleURL: bottleURL) else { return name }
+              let windows = SteamLibrary.windowsLibraryPath(of: library, bottleURL: bottleURL) else { return own }
         return windows + #"\steamapps\common\"# + rest
     }
 
@@ -447,12 +456,13 @@ public struct Recipe: Codable, Sendable, Identifiable {
     }
 
     /// True when any marker is present in the bottle. Recipes without markers report false; the
-    /// caller still knows whether the recipe ran.
+    /// caller still knows whether the recipe ran. A file marker under Program Files (x86)\Steam is
+    /// looked for where the environment's Steam is (`SteamLibrary.resolve`, highball#695).
     public func isInstalled(in bottle: Bottle) -> Bool {
         guard let markers = installedMarkers, !markers.isEmpty else { return false }
         lazy var systemReg: String = (try? String(contentsOf: bottle.url.appending(path: "system.reg"), encoding: .utf8)) ?? ""
         for m in markers {
-            if let f = m.file, FileManager.default.fileExists(atPath: bottle.driveC.appending(path: f).path) { return true }
+            if let f = m.file, FileManager.default.fileExists(atPath: SteamLibrary.resolve(f, driveC: bottle.driveC).path) { return true }
             if let key = m.registry, let name = m.value, let raw = RegistryText.value(in: systemReg, key: key, name: name) {
                 if let eq = m.equals { if raw.lowercased() == eq.lowercased() { return true } else { continue } }
                 if let min = m.min, let n = RegistryText.dword(raw), n >= min { return true }
@@ -685,8 +695,14 @@ public struct RecipeRunner: Sendable {
                 }
             case let .registry(key, name, type, data):
                 let named = Recipe.registryName(name, bottleURL: bottle.url, steamGames: steamGames)
-                if named != name { log?("[\(recipe.id)] \(named) names the game's folder in another Steam library") }
-                try await runner.regAdd(key: key, name: named, type: type, data: data)
+                if named != SteamLibrary.resolve(windowsPath: name, driveC: bottle.driveC) { log?("[\(recipe.id)] \(named) names the game's folder in another Steam library") }
+                // A value naming the Steam folder follows it too: the Steam recipe's NSIS folder then
+                // sends the installer over a Steam that lives in Program Files, repairing it in place,
+                // instead of putting an empty client in (x86) in front of its games (highball#695).
+                // With Steam in (x86), or none, the value is the step's own.
+                let value = SteamLibrary.resolve(windowsPath: data, driveC: bottle.driveC)
+                if value != data { log?("[\(recipe.id)] \(key)\\\(name) = \(value), where the environment's Steam is") }
+                try await runner.regAdd(key: key, name: named, type: type, data: value)
             case let .winetricks(verbs, _):
                 guard let wt = engine.winetricks else { throw HighballError.missing("winetricks in engine \(engine.id)") }
                 // winetricks ends its verbs with `wineserver -w`, which waits for every Windows program in the
@@ -757,7 +773,7 @@ public struct RecipeRunner: Sendable {
                     throw HighballError.invalid("copy step: '\(from)' is not a file inside the engine")
                 }
                 let dest = Recipe.target(of: to, driveC: bottle.driveC, steamGames: steamGames)
-                if dest != bottle.driveC.appending(path: to) { log?("[\(recipe.id)] copying to \(dest.path), the game's folder in another Steam library") }
+                if dest != SteamLibrary.resolve(to, driveC: bottle.driveC) { log?("[\(recipe.id)] copying to \(dest.path), the game's folder in another Steam library") }
                 try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
                 if FileManager.default.fileExists(atPath: dest.path) { try FileManager.default.removeItem(at: dest) }
                 if asNative {

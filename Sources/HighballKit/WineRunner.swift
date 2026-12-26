@@ -571,8 +571,7 @@ public struct WineRunner: Sendable {
     /// exits. Nil when no client runs.
     public func forwardToRunningSteam(_ arguments: [String], onOutput: (@Sendable (String) -> Void)? = nil) async throws -> LaunchResult? {
         guard steamIsRunning() else { return nil }
-        let steam = bottle.driveC.appending(path: "Program Files (x86)/Steam/steam.exe")
-        return try await start(steam, arguments: arguments, onOutput: onOutput)
+        return try await start(SteamLibrary.steamExecutable(of: bottle), arguments: arguments, onOutput: onOutput)
     }
 
     /// If a Steam client is already running in the bottle, asks it to show its window and
@@ -585,8 +584,7 @@ public struct WineRunner: Sendable {
     /// be running. Verified 2026-09-03: silent instance, open/main, Steam window up in seconds.
     public func showRunningSteam(onOutput: (@Sendable (String) -> Void)? = nil) async throws -> LaunchResult? {
         guard steamIsRunning() else { return nil }
-        let steam = bottle.driveC.appending(path: "Program Files (x86)/Steam/steam.exe")
-        return try await start(steam, arguments: ["steam://open/main"], onOutput: onOutput)
+        return try await start(SteamLibrary.steamExecutable(of: bottle), arguments: ["steam://open/main"], onOutput: onOutput)
     }
 
     public func kill() throws -> [pid_t] {

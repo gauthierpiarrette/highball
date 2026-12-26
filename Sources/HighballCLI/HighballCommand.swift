@@ -270,7 +270,7 @@ struct Bottle: AsyncParsableCommand {
                     // A program under a pinned program's folder is judged against that pin's
                     // environment (renderer and variables), which is what launched it.
                     var expected = wanted, expectedRenderer = wantedRenderer
-                    if let pin = HighballKit.Bottle.pin(owning: argv0, in: b.settings.pins),
+                    if let pin = HighballKit.Bottle.pin(owning: argv0, in: b.settings.pins, driveC: b.driveC),
                        let e = try? b.environment(engine: eng, renderer: pin.renderer, extra: pin.environment) {
                         expected = e; expectedRenderer = SteamRestart.rendererName(ofLive: e)
                     }
@@ -329,7 +329,9 @@ struct PinCommand: AsyncParsableCommand {
             } else if path.hasPrefix("/") || path.hasPrefix("~") {
                 url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
             } else {
-                url = b.driveC.appending(path: path)
+                // As a Windows path is: Program Files (x86)/Steam/steam.exe reaches a Steam its
+                // installer put in Program Files (highball#695).
+                url = SteamLibrary.resolve(path, driveC: b.driveC)
             }
             guard FileManager.default.fileExists(atPath: url.path) else { fail("no file at \(url.path)") }
             let pin = Pin(name: name, path: Pin.storagePath(for: url, driveC: b.driveC))
@@ -967,10 +969,12 @@ func currentLibrary(paths: HighballPaths, epic: Bool) -> [LibraryItem] {
         epicOwned = (try? store.ownedGames()) ?? []
         epicInstalls = EpicStore.installMap((try? store.installedGames()) ?? [])
     }
-    let hasSteam = { (b: HighballKit.Bottle) in
-        FileManager.default.fileExists(atPath: b.driveC.appending(path: "Program Files (x86)/Steam/steam.exe").path)
-    }
-    let home = bottles.first { $0.name == "Games" } ?? bottles.first(where: hasSteam) ?? bottles.first
+    // A Steam in Program Files (x86) first, then one its installer put in Program Files, as the app's
+    // default environment does (highball#695).
+    let hasSteam = { (b: HighballKit.Bottle) in SteamLibrary.steamRoot(of: b) != nil }
+    let home = bottles.first { $0.name == "Games" }
+        ?? bottles.first { hasSteam($0) && !SteamLibrary.isInProgramFiles($0) }
+        ?? bottles.first(where: hasSteam) ?? bottles.first
     let battleNet = Dictionary(bottles.map { ($0.name, BattleNetLibrary.games(in: $0)) }, uniquingKeysWith: { a, _ in a })
     // GOG as the app reads it: installs from disk, and the launch choices that decide which
     // programs added by hand its tiles stand for, so both list the same ids.
