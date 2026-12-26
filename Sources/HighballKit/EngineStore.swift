@@ -650,6 +650,11 @@ public struct InstalledEngine: Sendable {
         let lib = frameworksDir.appending(path: "libhbaudiobuf.dylib")
         return FileManager.default.fileExists(atPath: lib.path) ? lib : nil
     }
+    /// Engines that need the Steam loopback fix ship it for wineserver alone (highball#953).
+    public var steamLoopbackLibrary: URL? {
+        let lib = frameworksDir.appending(path: SteamLoopback.libraryName)
+        return FileManager.default.isReadableFile(atPath: lib.path) ? lib : nil
+    }
     /// athei's x87sidecar (MIT), when the engine ships it as a component. Wine re-executes a
     /// 32-bit program through it when ROSETTA_X87_PATH names it (the Wine 11 engines' patch 0012,
     /// cooperative attach, no entitlements), and it compiles the program's x87 maths much faster

@@ -7,6 +7,7 @@ import SwiftUI
 @main
 enum HighballEntryPoint {
     @MainActor static func main() {
+        if HighballCommand.filterServerLogIfRequested() { return }
         // The bundle executable is Highball. The CLI symlink is lowercase, including on APFS
         // volumes that treat these names as equal. Check argv[0] before resolving the symlink.
         if CommandLine.arguments.first?.split(separator: "/").last == "highball" {

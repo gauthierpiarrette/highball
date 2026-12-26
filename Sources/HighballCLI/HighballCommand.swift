@@ -5,6 +5,14 @@ import HighballKit
 package struct HighballCommand: AsyncParsableCommand {
     package init() {}
 
+    /// A server can outlive both a CLI command and the app's Leave Running & Quit.
+    package static func filterServerLogIfRequested() -> Bool {
+        guard CommandLine.arguments.dropFirst().elementsEqual([LogFilter.serverArgument]) else { return false }
+        var filter = LogFilter()
+        filter.drain(.standardInput, to: .standardOutput, shared: true)
+        return true
+    }
+
     package static let configuration = CommandConfiguration(
         commandName: "highball",
         abstract: "Highball — run Windows games on Apple Silicon. Free, open, engine-agnostic.",
@@ -424,7 +432,7 @@ struct Run: AsyncParsableCommand {
         let launchArguments = (pin?.arguments ?? []) + arguments
         let steamAppID: Int? = {
             let target = pin?.path ?? program
-            guard target.lowercased() == "steam.exe" || WineRunner.isSteamExecutable(target),
+            guard WineRunner.isSteamExecutable(target),
                   let i = launchArguments.firstIndex(of: "-applaunch"), i + 1 < launchArguments.count else { return nil }
             return Int(launchArguments[i + 1])
         }()
