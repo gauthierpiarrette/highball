@@ -1025,7 +1025,7 @@ final class AppState {
         let runner = WineRunner(paths: paths, engine: engine, bottle: bottle)
         // The recipe's own Steam pin carries the environment Steam's window needs (sync off);
         // a plain one stands in when the bottle has none.
-        let steam = bottle.driveC.appending(path: "Program Files (x86)/Steam/steam.exe")
+        let steam = SteamLibrary.steamExecutable(of: bottle)
         var pin = bottle.settings.pins.first(where: isSteamUI)
             ?? Pin(name: "Steam", path: Pin.storagePath(for: steam, driveC: bottle.driveC))
         pin.arguments.append(url)
@@ -1839,9 +1839,12 @@ final class AppState {
         }
     }
 
-    /// The environment new games go into: the one named Games, else the first.
+    /// The environment new games go into: the one named Games, else the first with Steam, else the
+    /// first. A Steam in Program Files (x86) is looked for before one its installer put in Program
+    /// Files (highball#695), so the environment whose Steam was the one found before keeps the role.
     var defaultBottle: Bottle? {
         bottles.first { $0.name == Self.defaultEnvironmentName }
+            ?? bottles.first { steamInstalled(in: $0) && !SteamLibrary.isInProgramFiles($0) }
             ?? bottles.first { steamInstalled(in: $0) }
             ?? bottles.first
     }
@@ -1882,25 +1885,32 @@ final class AppState {
     /// record alone said Open over an EA app whose install had been stopped or rolled back, and
     /// the tile then only ever started a missing program and never offered the installer again
     /// (highball#861). A recorded launcher whose program is gone installs again from its tile.
+    /// A Steam its installer put in Program Files has no record when 0.10.30 to 0.10.32 installed it:
+    /// the install ended with "Steam wasn't installed" and saved neither the recipe nor its pin
+    /// (highball#695). It counts as installed when the library card says so (`steamInstalled`), and
+    /// the tile opens it instead of running the installer over a working client. A Steam in (x86)
+    /// decides by its record, as before.
     func installedLauncherPin(_ id: String, short: String, in bottle: Bottle) -> Pin? {
-        guard bottle.settings.recipes.contains(id),
-              let pin = bottle.settings.pins.first(where: { $0.name.lowercased().hasPrefix(short.lowercased().prefix(5)) }),
-              FileManager.default.fileExists(atPath: pin.executableURL(driveC: bottle.driveC).path) else { return nil }
-        return pin
+        if bottle.settings.recipes.contains(id),
+           let pin = bottle.settings.pins.first(where: { $0.name.lowercased().hasPrefix(short.lowercased().prefix(5)) }),
+           FileManager.default.fileExists(atPath: pin.executableURL(driveC: bottle.driveC).path) { return pin }
+        if id == "steam", SteamLibrary.isInProgramFiles(bottle), steamInstalled(in: bottle) {
+            return Pin(name: "Steam", path: Pin.storagePath(for: SteamLibrary.steamExecutable(of: bottle), driveC: bottle.driveC))
+        }
+        return nil
     }
 
     func installSteam() {
         guard let bottle = defaultBottle else { makeDefaultEnvironment(); return }
-        let steam = bottle.driveC.appending(path: "Program Files (x86)/Steam/steam.exe")
         if steamInstalled(in: bottle) {   // already there: open it, never run the installer again
-            launch(pin: Pin(name: "Steam", path: Pin.storagePath(for: steam, driveC: bottle.driveC)), in: bottle)
+            launch(pin: Pin(name: "Steam", path: Pin.storagePath(for: SteamLibrary.steamExecutable(of: bottle), driveC: bottle.driveC)), in: bottle)
             return
         }
         applyRecipe("steam", to: bottle, then: DoneState(
             title: L("Steam is installed"), ctaTitle: L("Open Steam"),
             cta: { [weak self] in
                 guard let self, let fresh = self.bottles.first(where: { $0.name == bottle.name }) else { return }
-                self.launch(pin: Pin(name: "Steam", path: Pin.storagePath(for: steam, driveC: fresh.driveC)), in: fresh)
+                self.launch(pin: Pin(name: "Steam", path: Pin.storagePath(for: SteamLibrary.steamExecutable(of: fresh), driveC: fresh.driveC)), in: fresh)
             }))
     }
 
@@ -1925,9 +1935,11 @@ final class AppState {
     /// Steam counts as installed when its steam.exe is a Windows executable, not merely a file: an
     /// empty or truncated one, the leftover of an interrupted self-update, showed Open Steam and
     /// then a crash alert proposing another graphics mode (highball#245). Now the row offers the
-    /// installer again, which writes a fresh client over it and keeps the rest of the folder.
+    /// installer again, which writes a fresh client over it and keeps the rest of the folder. The
+    /// steam.exe is the one in Program Files (x86), else in Program Files where Steam's installer
+    /// sometimes puts it (SteamLibrary.isInstalled, highball#695).
     func steamInstalled(in bottle: Bottle) -> Bool {
-        PEExportName.isWindowsExecutable(at: bottle.driveC.appending(path: "Program Files (x86)/Steam/steam.exe"))
+        SteamLibrary.isInstalled(in: bottle)
     }
 
     /// A game the row says needs D3DMetal, on an engine where it is not enabled yet: Play asks
@@ -2116,7 +2128,7 @@ final class AppState {
             // there (2026-10-06, Forza Horizon 6 on an M5 Max). Steam goes in first: its recipe
             // suggests DXMT and its own sync, and the game's recipe applied after it has the last word.
             if item?.source == .steam || (recipe.requires ?? []).contains("steam"),
-               !PEExportName.isWindowsExecutable(at: bottle.driveC.appending(path: "Program Files (x86)/Steam/steam.exe")),
+               !SteamLibrary.isInstalled(in: bottle),
                let steam = Self.recipe("steam") {
                 notes += try await runner.apply(steam, resolve: { Self.recipe($0) }) { line in Task { @MainActor in self.appendLog(line) } }
             }
@@ -2645,7 +2657,7 @@ final class AppState {
         switch item.source {
         case .steam:
             guard let game = gamesByBottle[bottleName]?.first(where: { $0.appid == item.steamAppID }), !game.installdir.isEmpty else { return nil }
-            folder = game.installFolder ?? bottle.driveC.appending(path: "Program Files (x86)/Steam/steamapps/common/\(game.installdir)", directoryHint: .isDirectory)
+            folder = game.installFolder ?? SteamLibrary.steamFolder(of: bottle).appending(path: "steamapps/common/\(game.installdir)", directoryHint: .isDirectory)
         case .epic:
             folder = item.epicAppName.flatMap { epicInstalls[$0] }.map { URL(fileURLWithPath: $0, isDirectory: true) }
         case .gog:
@@ -2851,7 +2863,7 @@ final class AppState {
                 // A running client takes the URL and shows its own dialog; with none running the
                 // client starts first, which is what `start` does with a steam:// argument.
                 if (try? await runner.forwardToRunningSteam([url])) == nil {
-                    _ = try? await runner.start(bottle.driveC.appending(path: "Program Files (x86)/Steam/steam.exe"), arguments: [url], renderer: mode)
+                    _ = try? await runner.start(SteamLibrary.steamExecutable(of: bottle), arguments: [url], renderer: mode)
                 }
             }
         case let .epic(appName):
@@ -3073,7 +3085,7 @@ final class AppState {
     /// Brings the bottle's Steam window forward (the running client is asked to show it; with
     /// none running this is a normal Steam start).
     func showSteam(in bottle: Bottle) {
-        let steam = bottle.driveC.appending(path: "Program Files (x86)/Steam/steam.exe")
+        let steam = SteamLibrary.steamExecutable(of: bottle)
         launch(pin: Pin(name: "Steam", path: Pin.storagePath(for: steam, driveC: bottle.driveC)), in: bottle)
     }
 
@@ -3392,9 +3404,8 @@ final class AppState {
         // Steam's very first launch bootstraps its client for 15–25 minutes and looks frozen the
         // whole time (#31, #9). Detect it (no CEF dir yet) and show the progress sheet with honest
         // expectations instead of launching silently into what reads as a hang.
-        let steamFirstBoot = isSteamUI(pin) && !FileManager.default.fileExists(
-            atPath: bottle.driveC.appending(path: "Program Files (x86)/Steam/bin/cef").path)
-        let cef = bottle.driveC.appending(path: "Program Files (x86)/Steam/bin/cef")
+        let cef = SteamLibrary.steamFolder(of: bottle).appending(path: "bin/cef")
+        let steamFirstBoot = isSteamUI(pin) && !FileManager.default.fileExists(atPath: cef.path)
         // The database game the library matches this program to keeps its fix's variables, as its
         // page says, with the program's own winning (highball#486). A program with no row of its
         // own that sits in the folder of a library game in this environment (the game's launcher,
@@ -3635,7 +3646,7 @@ final class AppState {
             fail(HighballError.failed(String(format: L("%@ is already running."), String(describing: running.title))))
             return
         }
-        let steam = bottle.driveC.appending(path: "Program Files (x86)/Steam/steam.exe")
+        let steam = SteamLibrary.steamExecutable(of: bottle)
         let entry = gameDB[game.appid]
         // A mode the user set on the environment is respected, as the page promises; the row's
         // verified mode applies otherwise, and a forced mode (the D3DMetal ask) beats both.
@@ -3647,7 +3658,7 @@ final class AppState {
         let gameEnvironment = bottle.settings.environment(forGame: entry?.id)
         let markers = SessionWatch.markers(installdir: game.installdir)
         let folder = game.installdir.isEmpty ? nil : game.installFolder
-            ?? bottle.driveC.appending(path: "Program Files (x86)/Steam/steamapps/common/\(game.installdir)", directoryHint: .isDirectory)
+            ?? SteamLibrary.steamFolder(of: bottle).appending(path: "steamapps/common/\(game.installdir)", directoryHint: .isDirectory)
         // The busy sheet covers the start only: Steam's client outlives the game and its launch
         // call says nothing about it, so the game's own processes decide when "starting" ends
         // and a session begins, and the app is free while the game runs (UX plan 0.6).
@@ -3680,7 +3691,7 @@ final class AppState {
             // would wait on one for good. No client runs at this point when the launch cold-starts
             // one, which is when the record can be written (see SteamLaunchNotice).
             if served == .d3dmetal, runner.runningSteamEnvironment() == nil {
-                let root = bottle.driveC.appending(path: "Program Files (x86)/Steam")
+                let root = SteamLibrary.steamFolder(of: bottle)
                 if SteamLaunchNotice.markSeen(steamRoot: root, appID: game.appid) > 0 {
                     await MainActor.run { self.appendLog("Recorded Steam's pre-launch notices for \(game.name) as seen: Steam cannot show them in D3DMetal mode.") }
                 }

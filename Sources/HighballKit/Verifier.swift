@@ -60,7 +60,7 @@ public struct Verifier {
         try? await Task.sleep(for: .seconds(8))
 
         let runner = WineRunner(paths: paths, engine: engine, bottle: bottle)
-        let steam = bottle.driveC.appending(path: "Program Files (x86)/Steam/steam.exe")
+        let steam = SteamLibrary.steamExecutable(of: bottle)
         log?("[\(game.name)] launching via silent Steam (\(renderer.rawValue))…")
         // DXMT at info level writes its per-process log like DXVK does; those files, and when
         // they were written, are what attributes the verdict.

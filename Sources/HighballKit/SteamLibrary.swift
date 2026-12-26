@@ -71,15 +71,106 @@ public struct SteamGame: Identifiable, Sendable, Hashable {
 }
 
 public enum SteamLibrary {
+    /// Where Steam's installer normally puts Steam, relative to `drive_c`: the folder the Steam
+    /// recipe installs to and the folder its pin and every Steam path in a recipe name.
+    public static let defaultFolder = "Program Files (x86)/Steam"
+    /// Where Steam's installer puts it instead when the environment's 32-bit ProgramFilesDir is
+    /// missing, or when an earlier install recorded that folder (highball#695).
+    static let fallbackFolder = "Program Files/Steam"
+
     /// Path of the Windows Steam install inside a bottle, if present.
     public static func steamRoot(of bottle: Bottle) -> URL? {
         steamRoot(driveC: bottle.driveC)
     }
 
-    /// Path of the Windows Steam install under a `drive_c` we only have the path of.
+    /// Path of the Windows Steam install under a `drive_c` we only have the path of: Program Files
+    /// (x86)\Steam, else Program Files\Steam. Steam's installer (NSIS) takes the folder an earlier
+    /// install recorded, or the 32-bit ProgramFilesDir, and falls back to the 64-bit Program Files
+    /// when that value is missing. Highball looked in (x86) alone, so a Steam in the 64-bit folder
+    /// read as no Steam at all: Install Steam came back, Open Steam failed and the library was empty
+    /// (highball#695). The 64-bit folder counts only when the (x86) one has no steam.exe, so an
+    /// environment with Steam in (x86) reads as before. A steam.exe that is there at all decides,
+    /// whatever its contents: one cut short by an interrupted self-update keeps the library
+    /// (`isInstalled` is the check that says it needs the installer again).
     static func steamRoot(driveC: URL) -> URL? {
-        let root = driveC.appending(path: "Program Files (x86)/Steam")
-        return FileManager.default.fileExists(atPath: root.appending(path: "steam.exe").path) ? root : nil
+        installedFolder(driveC: driveC).map { driveC.appending(path: $0) }
+    }
+
+    /// The `drive_c`-relative folder holding the environment's steam.exe, nil without one.
+    private static func installedFolder(driveC: URL) -> String? {
+        [defaultFolder, fallbackFolder].first { FileManager.default.fileExists(atPath: driveC.appending(path: "\($0)/steam.exe").path) }
+    }
+
+    /// True when the environment's Steam is one its installer put in Program Files\Steam, with no
+    /// steam.exe in Program Files (x86)\Steam (highball#695). What picks among environments, and
+    /// what a Steam with no record of its install reaches, asks it, so that an environment with
+    /// Steam in (x86) decides as before.
+    public static func isInProgramFiles(_ bottle: Bottle) -> Bool {
+        installedFolder(driveC: bottle.driveC) == fallbackFolder
+    }
+
+    /// The Steam folder to start, read or point at: the installed one (`steamRoot`), or Program
+    /// Files (x86)\Steam when there is none, where an install puts it and a message names it.
+    public static func steamFolder(of bottle: Bottle) -> URL { steamFolder(driveC: bottle.driveC) }
+
+    static func steamFolder(driveC: URL) -> URL {
+        steamRoot(driveC: driveC) ?? driveC.appending(path: defaultFolder)
+    }
+
+    /// The steam.exe in `steamFolder`: the one Highball starts Steam with, and the one an install
+    /// flow writes when no Steam is there yet.
+    public static func steamExecutable(of bottle: Bottle) -> URL { steamExecutable(driveC: bottle.driveC) }
+
+    static func steamExecutable(driveC: URL) -> URL {
+        steamFolder(driveC: driveC).appending(path: "steam.exe")
+    }
+
+    /// Steam counts as installed when its steam.exe is a Windows executable, not merely a file: an
+    /// empty or truncated one, the leftover of an interrupted self-update, showed Open Steam and then
+    /// a crash alert proposing another graphics mode (highball#245). The file checked is the one
+    /// `steamRoot` picks, so a truncated (x86) steam.exe beside a whole one in Program Files reads as
+    /// not installed. The (x86) one is what the last install there wrote. Taking the Program Files
+    /// copy instead would start Steam from one folder and read its library from the other. The
+    /// installer the row then offers writes the folder checked here again, so a whole client comes
+    /// back where the library is read: the Steam recipe aims it at (x86), and a registry value it
+    /// writes under (x86)\Steam names Program Files\Steam when the environment's Steam is only there
+    /// (`RecipeRunner`, `resolve(windowsPath:)`). A cut-short steam.exe in Program Files is thus
+    /// repaired in place and its games stay, where an install into (x86) would have put an empty
+    /// client in front of them (highball#695). With no Steam at all the install goes to (x86).
+    public static func isInstalled(in bottle: Bottle) -> Bool { isInstalled(driveC: bottle.driveC) }
+
+    static func isInstalled(driveC: URL) -> Bool {
+        PEExportName.isWindowsExecutable(at: steamExecutable(driveC: driveC))
+    }
+
+    /// A `drive_c`-relative path under Program Files (x86)\Steam, the folder recipes and Highball's
+    /// pins name ("Program Files (x86)/Steam/steam.exe", a game's file in steamapps/common), in the
+    /// Steam the environment has: the same path under Program Files\Steam when that is where its
+    /// installer put Steam and nothing is at the named path (highball#695). The Steam pin, a
+    /// launcher's installed check and a game's fix then find Steam where it is. Any other path, any
+    /// path that is there, a path that climbs out with `..`, and every path in an environment with
+    /// Steam in (x86) come back as `driveC` + `path`, as before.
+    public static func resolve(_ path: String, driveC: URL) -> URL {
+        let named = driveC.appending(path: path)
+        guard let r = path.range(of: defaultFolder, options: [.anchored, .caseInsensitive]),
+              r.upperBound == path.endIndex || path[r.upperBound] == "/" else { return named }
+        let rest = path[r.upperBound...]
+        guard !rest.split(separator: "/").contains("..") else { return named }
+        guard !FileManager.default.fileExists(atPath: named.path), installedFolder(driveC: driveC) == fallbackFolder else { return named }
+        return driveC.appending(path: fallbackFolder + rest)
+    }
+
+    /// `resolve` for a Windows path (`C:\Program Files (x86)\Steam\steamapps\common\<game>\...`), such
+    /// as a registry value named after a file Steam starts, which Wine matches against the path the
+    /// program runs from: `C:\Program Files\Steam\...` when `resolve` moves it there, else as written.
+    public static func resolve(windowsPath: String, driveC: URL) -> String {
+        let prefix = #"C:\Program Files (x86)\Steam"#
+        guard let r = windowsPath.range(of: prefix, options: [.anchored, .caseInsensitive]),
+              r.upperBound == windowsPath.endIndex || windowsPath[r.upperBound] == "\\" else { return windowsPath }
+        let rest = windowsPath[r.upperBound...]
+        let path = defaultFolder + rest.replacingOccurrences(of: "\\", with: "/")
+        guard resolve(path, driveC: driveC) != driveC.appending(path: path) else { return windowsPath }
+        return #"C:\Program Files\Steam"# + rest
     }
 
     /// All games known to the bottle's Steam library folders: the one inside the environment and

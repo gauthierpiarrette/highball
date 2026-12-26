@@ -334,9 +334,10 @@ public struct Pin: Codable, Sendable, Identifiable, Hashable {
     }
 
     /// The path the pin names, links and all: what Wine is given, so the program finds itself where
-    /// a Windows shortcut would start it.
+    /// a Windows shortcut would start it. A path under Program Files (x86)\Steam, the Steam recipe's
+    /// own pin, follows Steam to Program Files\Steam when its installer put it there (highball#695).
     public func launchURL(driveC: URL) -> URL {
-        path.hasPrefix("/") ? URL(fileURLWithPath: path) : driveC.appending(path: path)
+        path.hasPrefix("/") ? URL(fileURLWithPath: path) : SteamLibrary.resolve(path, driveC: driveC)
     }
 
     /// How to store a picked file's location in a pin: drive_c-relative when the file is
@@ -807,15 +808,23 @@ public struct Bottle: Sendable {
     /// a pinned program's folder (Steam's steamwebhelper.exe under Program Files (x86)\Steam) is
     /// launched by that pin or by something the pin started, so it carries the pin's
     /// environment, not the environment's defaults (the Steam pin forces sync off for its
-    /// browser). Pure; `argv0` is the Windows path as the process reports it.
-    public static func pin(owning argv0: String, in pins: [Pin]) -> Pin? {
+    /// browser). Pure without `driveC`; `argv0` is the Windows path as the process reports it.
+    /// With `driveC`, a pin's folder is the one it runs from: the Steam recipe's pin names
+    /// Program Files (x86)\Steam and runs from Program Files\Steam when Steam's installer put it
+    /// there (`Pin.launchURL`, highball#695). Every other pin's folder is its path's, as without.
+    public static func pin(owning argv0: String, in pins: [Pin], driveC: URL? = nil) -> Pin? {
         let norm = { (p: String) -> String in p.replacingOccurrences(of: "\\", with: "/").lowercased() }
         let program = norm(argv0)
+        let runsFrom = { (pin: Pin) -> String in
+            guard let driveC, !pin.path.hasPrefix("/") else { return pin.path }
+            let url = pin.launchURL(driveC: driveC)
+            return url == driveC.appending(path: pin.path) ? pin.path : Pin.storagePath(for: url, driveC: driveC)
+        }
         // Longest folder wins when pins nest.
-        return pins.filter { pin in
-            let folder = norm(pin.path).split(separator: "/").dropLast().joined(separator: "/")
+        return pins.map { ($0, runsFrom($0)) }.filter { _, path in
+            let folder = norm(path).split(separator: "/").dropLast().joined(separator: "/")
             return !folder.isEmpty && program.contains("/" + folder + "/")
-        }.max { a, b in a.path.count < b.path.count }
+        }.max { a, b in a.1.count < b.1.count }?.0
     }
 
     public func environment(engine: InstalledEngine, renderer: Renderer? = nil, extra: [String: String] = [:]) throws -> [String: String] {
@@ -1233,7 +1242,9 @@ public struct Bottle: Sendable {
         if p.lowercased().hasPrefix("c:") { p = String(p.dropFirst(2)) }
         p = p.replacingOccurrences(of: "\\", with: "/")
         if p.hasPrefix("/") { p.removeFirst() }
-        return driveC.appending(path: p)
+        // C:\Program Files (x86)\Steam\steam.exe reaches a Steam its installer put in Program Files
+        // (highball#695). Every other path is drive_c's as written.
+        return SteamLibrary.resolve(p, driveC: driveC)
     }
 }
 
