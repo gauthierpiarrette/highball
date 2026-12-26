@@ -20,6 +20,27 @@ enum HighballEntryPoint {
     }
 }
 
+/// The app's report buttons, which all open the same pre-filled issue (BugReport.url). Building it
+/// samples a live game for seconds (BugReport.sampleRunningGames), so it runs off the main thread,
+/// and while one is being built a further click does nothing: each would start another sampling
+/// run beside it.
+@MainActor enum ProblemReport {
+    private static var building = false
+
+    static func open() {
+        guard !building else { return }
+        building = true
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
+        Task.detached {
+            let url = BugReport.url(version: version)
+            await MainActor.run {
+                building = false
+                NSWorkspace.shared.open(url)
+            }
+        }
+    }
+}
+
 struct HighballApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @State private var state = AppState()
@@ -75,9 +96,7 @@ struct HighballApp: App {
                 // Cleanup after a crash or a "leave running" quit — no Activity Monitor needed.
                 Button(L("Stop All Windows Processes")) { state.killAllBottles() }
                 // Pre-filled GitHub issue: version, chip/macOS, newest log tail (issue #7).
-                Button(L("Report a Problem…")) {
-                    NSWorkspace.shared.open(BugReport.url(version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"))
-                }
+                Button(L("Report a Problem…")) { ProblemReport.open() }
             }
         }
         Settings { SettingsView().environment(state).preferredColorScheme(.dark) }
@@ -758,8 +777,7 @@ private extension View {
             Button(String(format: L("Use %@ for this game"), GamePageCopy.plainName(trial.next))) { state.acceptRendererTrial() }
             Button(L("Report how it went…")) {
                 state.rendererTrial = nil
-                let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
-                Task.detached { let url = BugReport.url(version: version); await MainActor.run { NSWorkspace.shared.open(url) } }
+                ProblemReport.open()
             }
             Button(L("Not now"), role: .cancel) { state.rendererTrial = nil }
         } message: { trial in
@@ -815,7 +833,7 @@ private extension View {
             if !state.errorIsPartialSuccess {
                 Button(L("Report this problem…")) {
                     state.errorMessage = nil
-                    NSWorkspace.shared.open(BugReport.url(version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"))
+                    ProblemReport.open()
                 }
             }
             Button(L("OK"), role: .cancel) { state.errorMessage = nil }
