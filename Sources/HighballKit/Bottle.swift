@@ -828,7 +828,18 @@ public struct Bottle: Sendable {
     /// With `driveC`, a pin's folder is the one it runs from: the Steam recipe's pin names
     /// Program Files (x86)\Steam and runs from Program Files\Steam when Steam's installer put it
     /// there (`Pin.launchURL`, highball#695). Every other pin's folder is its path's, as without.
+    /// The first of `pins(owning:)`.
     public static func pin(owning argv0: String, in pins: [Pin], driveC: URL? = nil) -> Pin? {
+        Self.pins(owning: argv0, in: pins, driveC: driveC).first
+    }
+
+    /// Every pin that can have started a running program, in pin order: the pins of the program itself when there are
+    /// any, else those with the longest folder that holds it. Several pins share a folder (Steam's pin and one added
+    /// by hand on its uninstall.exe), and a helper there (steamwebhelper.exe) can come from any of them, so
+    /// `bottle ps` judges it against each. Comparing the whole path's length instead let the uninstaller pin (39
+    /// characters) own steam.exe over the Steam pin (35), and `bottle ps` printed a false MISMATCH because it judged
+    /// Steam against the environment's sync instead of the pin's (found 2026-12-26 in the #989 end-to-end check).
+    public static func pins(owning argv0: String, in pins: [Pin], driveC: URL? = nil) -> [Pin] {
         let norm = { (p: String) -> String in p.replacingOccurrences(of: "\\", with: "/").lowercased() }
         let program = norm(argv0)
         let runsFrom = { (pin: Pin) -> String in
@@ -836,11 +847,23 @@ public struct Bottle: Sendable {
             let url = pin.launchURL(driveC: driveC)
             return url == driveC.appending(path: pin.path) ? pin.path : Pin.storagePath(for: url, driveC: driveC)
         }
-        // Longest folder wins when pins nest.
-        return pins.map { ($0, runsFrom($0)) }.filter { _, path in
-            let folder = norm(path).split(separator: "/").dropLast().joined(separator: "/")
-            return !folder.isEmpty && program.contains("/" + folder + "/")
-        }.max { a, b in a.1.count < b.1.count }?.0
+        let owners = pins.compactMap { pin -> (pin: Pin, exact: Bool, folder: Int)? in
+            let path = norm(runsFrom(pin))
+            let parts = path.split(separator: "/")
+            let folder = parts.dropLast().joined(separator: "/")
+            guard !folder.isEmpty, program.contains("/" + folder + "/") else { return nil }
+            // The program itself, from a drive's root: C:\..., \\?\C:\..., Z:\ for a pin on a Mac path, or the Mac path
+            // that `highball run` starts (.../drive_c/...). A pin path that only ends another program's path is not it.
+            let whole = parts.joined(separator: "/")
+            let exact = path.hasPrefix("/")
+                ? program == "/" + whole || program.hasSuffix(":/" + whole)
+                : program.hasSuffix(":/" + whole) || program.hasSuffix("/drive_c/" + whole)
+            return (pin, exact, folder.count)
+        }
+        let own = owners.filter(\.exact)
+        if !own.isEmpty { return own.map(\.pin) }
+        guard let deepest = owners.map(\.folder).max() else { return [] }
+        return owners.filter { $0.folder == deepest }.map(\.pin)
     }
 
     public func environment(engine: InstalledEngine, renderer: Renderer? = nil, extra: [String: String] = [:]) throws -> [String: String] {
