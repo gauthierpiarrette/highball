@@ -804,9 +804,9 @@ public enum BugReport {
     static func steamLaunchSection(forLog text: String, reportedAt: String, maxBytes: Int = maxTailBytes) -> String? {
         guard let steam = steamFolder(launchedBy: text) else { return nil }
         let logs = steam.appending(path: "logs")
-        guard let current = tail(of: logs.appending(path: "console_log.txt"), maxBytes: maxBytes) else { return nil }
-        if current.isWhole, SteamGameAction.launches(lines: lines(current.text)).count < maxSteamLaunches,
-           let previous = tail(of: logs.appending(path: "console_log.previous.txt"), maxBytes: maxBytes) {
+        guard let current = SteamGameAction.tail(of: logs.appending(path: "console_log.txt"), maxBytes: maxBytes) else { return nil }
+        if current.isWhole, SteamGameAction.launches(lines: SteamGameAction.lines(current.text)).count < maxSteamLaunches,
+           let previous = SteamGameAction.tail(of: logs.appending(path: "console_log.previous.txt"), maxBytes: maxBytes) {
             return steamLaunchSection(consoleLog: previous.text + "\n" + current.text,
                                       files: "console_log.previous.txt and console_log.txt", reportedAt: reportedAt)
         }
@@ -835,26 +835,6 @@ public enum BugReport {
         return nil
     }
 
-    /// The last `maxBytes` of a file at most, the line cut at the start left out, and whether the
-    /// file was read whole. Steam's console log grows for as long as the client keeps it, to many
-    /// MB, and only its newest launches matter here.
-    static func tail(of url: URL, maxBytes: Int = maxTailBytes) -> (text: String, isWhole: Bool)? {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
-        defer { try? handle.close() }
-        let size = (try? handle.seekToEnd()) ?? 0
-        let cut = size > UInt64(maxBytes)
-        try? handle.seek(toOffset: cut ? size - UInt64(maxBytes) : 0)
-        let text = String(decoding: (try? handle.readToEnd()) ?? Data(), as: UTF8.self)
-        guard cut else { return (text, true) }
-        guard let newline = text.firstIndex(where: \.isNewline) else { return ("", false) }
-        return (String(text[text.index(after: newline)...]), false)
-    }
-
-    /// Split on isNewline, never on "\n": Steam's log is CRLF, and Swift reads CRLF as one Character.
-    private static func lines(_ text: String) -> [String] {
-        text.split(whereSeparator: \.isNewline).map(String.init)
-    }
-
     /// The length `text` takes as a value in the report URL's query, encoded as `url` encodes it.
     static func queryLength(_ text: String) -> Int {
         var comps = URLComponents()
@@ -875,7 +855,7 @@ public enum BugReport {
     /// (`SteamGameAction.stamp(at:in:)`). Steam's stamps carry no zone, so the issue's own time on
     /// GitHub cannot be set against them, and this one can (highball#998).
     static func steamLaunchSection(consoleLog text: String, files: String = "console_log.txt", reportedAt: String) -> String? {
-        let launches = SteamGameAction.launches(lines: lines(redactHome(text))).suffix(maxSteamLaunches)
+        let launches = SteamGameAction.launches(lines: SteamGameAction.lines(redactHome(text))).suffix(maxSteamLaunches)
         guard !launches.isEmpty else { return nil }
         let title = "Steam's newest launches (Steam/logs/\(files)), report at \(reportedAt):"
         var shown: [String] = []

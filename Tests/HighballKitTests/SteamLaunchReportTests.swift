@@ -240,13 +240,13 @@ final class SteamLaunchReportTests: XCTestCase {
         let file = FileManager.default.temporaryDirectory.appending(path: "hb-tail-\(UUID().uuidString).txt")
         defer { try? FileManager.default.removeItem(at: file) }
         try "first line that is cut\r\nsecond\r\nthird\r\n".write(to: file, atomically: true, encoding: .utf8)
-        let cut = try XCTUnwrap(BugReport.tail(of: file, maxBytes: 20))
+        let cut = try XCTUnwrap(SteamGameAction.tail(of: file, maxBytes: 20))
         XCTAssertEqual(cut.text, "second\r\nthird\r\n")
         XCTAssertFalse(cut.isWhole)
-        let whole = try XCTUnwrap(BugReport.tail(of: file, maxBytes: 1 << 10))
+        let whole = try XCTUnwrap(SteamGameAction.tail(of: file, maxBytes: 1 << 10))
         XCTAssertEqual(whole.text, "first line that is cut\r\nsecond\r\nthird\r\n")
         XCTAssertTrue(whole.isWhole)
-        XCTAssertNil(BugReport.tail(of: file.appendingPathExtension("missing")))
+        XCTAssertNil(SteamGameAction.tail(of: file.appendingPathExtension("missing")))
     }
 
     /// Steam moved console_log.txt to console_log.previous.txt in the middle of a launch here, which
