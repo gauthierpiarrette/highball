@@ -54,6 +54,48 @@ final class ReportRedactionTests: XCTestCase {
                        #"C:\users\~\AppData"#)
     }
 
+    /// Wine's profile folder in its Unix spelling, as a launch header prints a program added under it, and Windows paths
+    /// written with slashes. At 3849c98 only the backslash forms were redacted (the review of 0.10.33).
+    func testForwardSlashFormsHideTheName() {
+        XCTAssertEqual(redact("# wine /Users/name/Library/Application Support/Highball/bottles/Gaming/drive_c/users/name/AppData/Local/Amazon Games/App/Amazon Games.exe"),
+                       "# wine ~/Library/Application Support/Highball/bottles/Gaming/drive_c/users/~/AppData/Local/Amazon Games/App/Amazon Games.exe")
+        XCTAssertEqual(redact("err: C:/users/name/AppData/LocalLow/x and z:/users/NAME/Library/y and C://users//name//z"),
+                       "err: C:/users/~/AppData/LocalLow/x and z:/users/~/Library/y and C://users//~//z")
+        XCTAssertEqual(redact("profile /Volumes/Games/drive_c/users/name"), "profile /Volumes/Games/drive_c/users/~")
+        // A two-letter name still only as a path segment, and a folder it prefixes stays.
+        XCTAssertEqual(redact("drive_c/users/or/AppData for the error or a warning, drive_c/users/oracle and C:/users/or.old", home: "/Users/or", user: "or"),
+                       "drive_c/users/~/AppData for the error or a warning, drive_c/users/oracle and C:/users/or.old")
+        // Mixed separators are not one path.
+        XCTAssertEqual(redact(#"C:\users/name"#), #"C:\users/name"#)
+        // A path escaped twice, a JSON string inside JSON, with four backslashes each time.
+        XCTAssertEqual(redact(#"{"log":"C:\\\\users\\\\name\\\\AppData"}"#), #"{"log":"C:\\\\users\\\\~\\\\AppData"}"#)
+        XCTAssertEqual(redact(#"C:\\\\users\\\\oracle"#), #"C:\\\\users\\\\oracle"#)
+    }
+
+    /// This Mac's own account name in every form a report can carry it.
+    func testThisMacsAccountNameIsHiddenInEveryForm() throws {
+        let home = NSHomeDirectory()
+        try XCTSkipUnless(home.hasPrefix("/Users/"), "the Windows forms are only seen under /Users")
+        let name = (home as NSString).lastPathComponent
+        let forms = [
+            home + "/Library/x.log",
+            "Z:" + home.replacingOccurrences(of: "/", with: "\\") + "\\Library\\x.dll",
+            #"L"Z:\\Users\\"# + name + #"\\x.dll""#,
+            #"C:\users\"# + NSUserName() + #"\AppData\Roaming"#,
+            "/Volumes/x/bottles/Gaming/drive_c/users/" + NSUserName() + "/AppData/Local/x.exe",
+            "C:/users/" + NSUserName() + "/AppData/LocalLow/x",
+            "z:/users/" + name + "/Library/x",
+        ]
+        for form in forms {
+            let out = BugReport.redactHome(form)
+            for account in Set([name, NSUserName()]) {
+                XCTAssertNil(out.range(of: "users[\\\\/]{1,2}" + NSRegularExpression.escapedPattern(for: account) + "(?![\\p{L}\\p{N}._-])",
+                                       options: [.regularExpression, .caseInsensitive]), "\(form) -> \(out)")
+            }
+            XCTAssertTrue(out.contains("~"), out)
+        }
+    }
+
     func testTheUnixFormStillBecomesTilde() {
         XCTAssertEqual(redact("err: /Users/name/Library/Application Support/Highball/logs/x.log not found"),
                        "err: ~/Library/Application Support/Highball/logs/x.log not found")

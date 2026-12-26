@@ -413,9 +413,12 @@ public struct Recipe: Codable, Sendable, Identifiable {
         var copy = self
         copy.engine = r.engine
         copy.renderer = r.renderer ?? renderer
-        copy.gameRenderer = r.gameRenderer ?? (r.renderer == nil ? gameRenderer : nil)
         copy.minMemoryGB = r.minMemoryGB
         copy.steps = r.steps
+        // A route that sets a mode of its own, by its renderer or a renderer step, does not take the base game's
+        // request. With a renderer step beside an inherited gameRenderer, RecipeRunner.apply refused the route and Play,
+        // which drops that error, launched without it every time (the review of 0.10.33).
+        copy.gameRenderer = r.gameRenderer ?? (r.renderer == nil && copy.stepRenderer == nil ? gameRenderer : nil)
         copy.knownIssues = r.knownIssues ?? knownIssues
         copy.lastVerified = r.lastVerified ?? lastVerified
         copy.previewRoute = nil

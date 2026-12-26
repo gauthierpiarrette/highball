@@ -463,11 +463,14 @@ public enum BugReport {
         var out = home.count > 1 ? text.replacingOccurrences(of: home, with: "~") : text
         let names = accountNames(home: home, userName: userName)
         guard !names.isEmpty else { return out }
-        // One or two backslashes, after any drive letter or none, "Users", the same separator
-        // again, then the name. No letter, digit, dot, underscore or hyphen may follow the name,
-        // so Users\or never matches inside Users\oracle or Users\or.old.
+        // One to four backslashes or slashes, after any drive letter or none, "Users", the same
+        // separator again, then the name. No letter, digit, dot, underscore or hyphen may follow
+        // the name, so Users\or never matches inside Users\oracle or Users\or.old. Slashes count
+        // too: a launch header prints a program under Wine's profile folder as
+        // `…/drive_c/users/<name>/AppData/…`, and Windows programs write `C:/users/<name>/…`.
+        // Four backslashes are a path escaped twice, a JSON string inside JSON (the review of 0.10.33).
         let alternatives = names.sorted { $0.count > $1.count }.map(NSRegularExpression.escapedPattern(for:))
-        let pattern = #"((\\{1,2})users\2)(?:"# + alternatives.joined(separator: "|") + #")(?![\p{L}\p{N}._-])"#
+        let pattern = #"(([\\/]{1,4})users\2)(?:"# + alternatives.joined(separator: "|") + #")(?![\p{L}\p{N}._-])"#
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return out }
         out = regex.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "$1~")
         return out

@@ -506,6 +506,30 @@ final class RendererAvailabilityTests: EnglishCopyTestCase {
         XCTAssertNil(recipe.route?.gameRenderer, "a route naming its own bottle mode replaces the base game's request")
     }
 
+    /// A route whose own steps set the mode does not take the base game's gameRenderer: RecipeRunner.apply refuses the
+    /// two together, and Play, which drops that error, launched without the route every time. At 3849c98 the route
+    /// inherited it (the review of 0.10.33).
+    func testARouteWithARendererStepDoesNotInheritTheGameMode() async throws {
+        let recipe = try JSONDecoder.highball.decode(Recipe.self, from: Data("""
+        {"id":"one","title":"One","kind":"game","gameRenderer":"d3dmetal","steps":[],
+         "previewRoute":{"engine":"arm64-b-r1","steps":[{"type":"environment","name":"FLAG","value":"1"},{"type":"renderer","renderer":"vkd3d"}]}}
+        """.utf8))
+        let route = try XCTUnwrap(recipe.route)
+        XCTAssertNil(route.gameRenderer, "the route's renderer step sets its mode")
+        var runner = RecipeRunner(engine: try engine(ships: ["dxmt", "dxvk", "d9vk", "vkd3d"], accepted: true),
+                                  bottle: Bottle(url: root, settings: bottle(renderer: .dxmt).settings))
+        _ = try await runner.apply(recipe.routed(onEngine: "arm64-b-r2"))
+        XCTAssertEqual(runner.bottle.settings.renderer, .vkd3d, "the step applied")
+        XCTAssertNil(runner.bottle.settings.gameRenderers["one"])
+        XCTAssertEqual(runner.bottle.settings.gameEnvironment["one"], ["FLAG": "1"])
+        // A route with neither a mode nor a renderer step still inherits it, and one with its own gameRenderer keeps it.
+        var plain = recipe
+        plain.previewRoute?.steps = [.environment(name: "FLAG", value: "1")]
+        XCTAssertEqual(plain.route?.gameRenderer, .d3dmetal)
+        plain.previewRoute?.gameRenderer = .dxvk
+        XCTAssertEqual(plain.route?.gameRenderer, .dxvk)
+    }
+
     func testInvalidOrFailedRecipeDoesNotSetAGameMode() async throws {
         var runner = RecipeRunner(engine: try engine(accepted: true), bottle: Bottle(url: root, settings: bottle(renderer: .dxmt).settings))
         for kind in [Recipe.Kind.launcher, .tweak, .game] {

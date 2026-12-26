@@ -258,21 +258,81 @@ public enum GamePageCopy {
 }
 
 extension GamePageCopy {
-    /// The consequence sentence of the D3DMetal ask, from the row: "will not start" only when
-    /// no other renderer is recorded as working, "runs faster with it" when one is.
-    public static func d3dMetalAsk(title: String, entry: GameDBEntry?, recipeRenderer: Renderer? = nil) -> String {
-        let consequence: String
-        if recipeRenderer == .d3dmetal {
-            consequence = L10n.format("The fix for %@ requests D3DMetal for this game only.", title)
-        } else if entry?.effectiveRenderer() == .d3dmetal {
-            consequence = otherWorkingRenderer(entry).map {
+    /// The consequence sentence of the D3DMetal ask, from why Play wants it (`reason`, PlayMode.Reason): for the row,
+    /// "will not start" only when no other renderer is recorded as working, "runs faster with it" when one is. Without
+    /// a reason, the fix's mode (`recipeRenderer`), then the row, then the environment, as before. The ask said the
+    /// environment was set to D3DMetal whenever the row was not, which was false for a program that needs Direct3D 12
+    /// on an environment without it and for a game set to D3DMetal on its page (the review of 0.10.33). `needsDirect3D12`
+    /// and `engine` decide the other mode the ask offers (`d3dMetalAskAlternative`), which the text must not contradict.
+    public static func d3dMetalAsk(title: String, entry: GameDBEntry?, recipeRenderer: Renderer? = nil,
+                                   reason: PlayMode.Reason? = nil, needsDirect3D12: Bool = false, engine: InstalledEngine? = nil) -> String {
+        let fromRow = {
+            otherWorkingRenderer(entry).map {
                 L10n.format("Without it, %@ still runs on %@, which was recorded as working, but slower.", title, plainName($0))
             } ?? L10n.format("The database records no other graphics mode as working for %@, so without it Highball has nothing else to try.", title)
-        } else {
-            // The environment or a pinned program requested D3DMetal (#61).
-            return L10n.format("The environment %@ runs in is set to D3DMetal, which needs Apple's licence accepted for its engine. Turning it on means accepting that licence, which allows non-commercial use; nothing downloads and nothing is sent to Apple. Playing with DXMT, Highball's default, works for most games.", String(describing: title))
+        }
+        let consequence: String
+        switch reason ?? (recipeRenderer == .d3dmetal ? .fix : entry?.effectiveRenderer() == .d3dmetal ? .row : .environment) {
+        case .fix:
+            consequence = L10n.format("The fix for %@ requests D3DMetal for this game only.", title)
+        case .row:
+            consequence = fromRow()
+        case let .direct3D12(replacing):
+            // Play picks it, the player still decides: the ask can offer vkd3d-proton instead.
+            consequence = L10n.format("%@ needs DirectX 12, which %@ does not have, so Play picks D3DMetal for it.", title, plainName(replacing))
+        case .playerChoice:
+            consequence = L10n.format("D3DMetal is the mode set for %@ under Mode for this game.", title)
+        case .requested:
+            consequence = L10n.format("This launch of %@ asks for D3DMetal.", title)
+        case .program:
+            consequence = L10n.format("%@ is set to D3DMetal in its program settings.", title)
+        case .environment:
+            // DXMT is named only when the ask offers it. An environment set to D3DMetal by hand for a game whose row
+            // needs D3DMetal reads as the row, as it did before reasons, since the row decides the buttons there.
+            if entry?.effectiveRenderer() == .d3dmetal {
+                consequence = fromRow()
+            } else if d3dMetalAskAlternative(entry: entry, reason: .environment, engine: engine, needsDirect3D12: needsDirect3D12) == .dxmt {
+                return L10n.format("The environment %@ runs in is set to D3DMetal, which needs Apple's licence accepted for its engine. Turning it on means accepting that licence, which allows non-commercial use; nothing downloads and nothing is sent to Apple. Playing with DXMT, Highball's default, works for most games.", String(describing: title))
+            } else {
+                consequence = L10n.format("The environment %@ runs in is set to D3DMetal.", title)
+            }
         }
         return L10n.format("Highball already includes it. Turning it on means accepting Apple's licence, which allows non-commercial use. %@ Nothing to download and nothing sent to Apple.", String(describing: consequence))
+    }
+
+    /// The other mode the D3DMetal ask offers a button for, nil for none (the ask still has Not now). A mode the row
+    /// recorded as working comes first, as before, except after the Direct3D 12 take-over. Then DXMT when no row asks for
+    /// D3DMetal, but never for a program that only has DirectX 12 (`needsDirect3D12`), whatever made D3DMetal the mode:
+    /// it gets vkd3d-proton, the other mode with DirectX 12, where the engine runs it, else nothing. Play with DXMT launched
+    /// such a program on DXMT as a request, which the take-over leaves alone, and it stopped at "Shader model 6.0 is
+    /// required" (highball#139). A row's recorded mode stands even then, as the row's mode stands over the program's
+    /// imports in the take-over (Renderer.direct3D12TakeOver).
+    public static func d3dMetalAskAlternative(entry: GameDBEntry?, reason: PlayMode.Reason?, engine: InstalledEngine?,
+                                              needsDirect3D12: Bool = false) -> Renderer? {
+        let vkd3d = engine.flatMap { Renderer.vkd3d.availability(in: $0) == .available ? Renderer.vkd3d : nil }
+        if case .direct3D12 = reason { return vkd3d }
+        if let other = otherWorkingRenderer(entry) { return other }
+        guard entry?.effectiveRenderer() != .d3dmetal else { return nil }
+        return needsDirect3D12 ? vkd3d : .dxmt
+    }
+
+    /// The caption under an environment's Graphics mode picker (GraphicsModePicker). An explicit mode holds for every
+    /// game but one whose fix sets a mode of its own (Recipe.gameRenderer), which BottleSettings.launchRenderer makes a
+    /// request for that game. The caption promised every game "whatever the database says" (the review of 0.10.33).
+    public static func environmentModeCaption(_ renderer: Renderer, explicit: Bool) -> String {
+        explicit
+            ? L10n.format("%@ for every game in this environment, whatever the database says, except a game whose fix sets a mode of its own. A game that only has DirectX 12 still gets a mode that has it.", plainName(renderer))
+            : L10n.format("The mode verified for each game; %@ for games without a verdict.", plainName(renderer))
+    }
+
+    /// The last line of a game page's Why these settings, on the way to the environment's own mode. `fixMode` is the
+    /// mode this game's fix sets for it, which the environment's mode does not change, so the way out for this game
+    /// is its Mode for this game.
+    public static func environmentModeWhy(fixMode: Renderer?) -> String {
+        guard let fixMode else {
+            return L10n.translate("To play with the environment's own graphics mode instead, change it under Game settings below. Highball then leaves it alone for every game in that environment, except a game whose fix sets a mode of its own.")
+        }
+        return L10n.format("This game's fix sets its own graphics mode, %@, and the environment's mode does not change it. To play with another mode, pick it under Mode for this game in Game settings below.", plainName(fixMode))
     }
 
     /// A graphics mode other than D3DMetal that the row recorded as working, if any.

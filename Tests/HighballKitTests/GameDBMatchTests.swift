@@ -43,6 +43,42 @@ final class GameDBMatchTests: XCTestCase {
         XCTAssertNil(db.entry(for: item(source: .epic, title: "Guardians of the Galaxy", epic: "y")), "exact after normalizing, never fuzzy")
     }
 
+    /// An Epic launch finds the row its tile finds: by app name, then by title. At 3849c98 epicPlay looked the app name
+    /// up alone, so a row naming no Epic app (most of them) gave the launch no fix variables and no launch arguments
+    /// (the review of 0.10.33).
+    func testAnEpicLaunchFindsTheRowItsTileFinds() {
+        let db = GameDB(directories: [dir])
+        XCTAssertNil(db.byEpicAppName["5a2b0a4d"], "the app name alone finds nothing")
+        XCTAssertEqual(db.entry(forEpicApp: "5a2b0a4d", title: "Epic Only Game")?.id, "epic-only")
+        XCTAssertEqual(db.entry(forEpicApp: "63a665088eb1480298f1e57943b225d8", title: "Epic Only Game")?.id,
+                       "marvels-guardians-of-the-galaxy", "the app name comes before the title")
+        XCTAssertNil(db.entry(forEpicApp: "x", title: "Unknown"))
+        let tile = item(source: .epic, title: "Epic Only Game", epic: "5a2b0a4d")
+        XCTAssertEqual(db.entry(forEpicApp: "5a2b0a4d", title: "Epic Only Game")?.id, db.entry(for: tile)?.id)
+    }
+
+    /// What epicPlay adds to Legendary's launch for a row found by title: the variables its fix scoped to it in this
+    /// environment, the row's launch arguments, then the player's. At 3849c98 such a launch got none of the row's
+    /// (Hogwarts Legacy from Epic lost ROSETTA_ADVERTISE_AVX, the review of 0.10.33).
+    func testAnEpicLaunchCarriesTheTitleMatchedRowsVariablesAndArguments() throws {
+        try """
+        {"id": "hogwarts-legacy", "title": "Hogwarts Legacy", "status": "community", "launchArgs": ["-dx11"]}
+        """.write(to: dir.appending(path: "hogwarts.json"), atomically: true, encoding: .utf8)
+        let db = GameDB(directories: [dir])
+        var settings = BottleSettings(name: "Gaming", engineID: "e")
+        settings.gameEnvironment["hogwarts-legacy"] = ["ROSETTA_ADVERTISE_AVX": "1"]
+        settings.gameEnvironment["epic-only"] = ["OTHER": "1"]
+        let extras = db.epicLaunchExtras(app: "fa4240e57a3c46b39f169041b7811293", title: "Hogwarts Legacy", settings: settings,
+                                         playerArguments: ["-skipintro"])
+        XCTAssertEqual(extras.row?.id, "hogwarts-legacy")
+        XCTAssertEqual(extras.environment, ["ROSETTA_ADVERTISE_AVX": "1"], "this game's variables, no other game's")
+        XCTAssertEqual(extras.arguments, ["-dx11", "-skipintro"], "the row's arguments, then the player's")
+        let unknown = db.epicLaunchExtras(app: "x", title: "Unknown", settings: settings, playerArguments: ["-a"])
+        XCTAssertNil(unknown.row)
+        XCTAssertEqual(unknown.environment, [:])
+        XCTAssertEqual(unknown.arguments, ["-a"], "the player's arguments without a row")
+    }
+
     func testNormalizedTitle() {
         XCTAssertEqual(GameDB.normalizedTitle("Marvel's Guardians of the Galaxy™"), "marvels guardians of the galaxy")
         XCTAssertEqual(GameDB.normalizedTitle("  Portal   2 "), "portal 2")

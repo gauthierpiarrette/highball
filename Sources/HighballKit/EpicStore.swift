@@ -191,8 +191,7 @@ public struct EpicStore: Sendable {
             .flatMap { try? JSONDecoder().decode(Snapshot.self, from: $0) }?
             .epicOwned?.first { $0.appName == appName }?.title
         guard let title else { return db.byEpicAppName[appName] }
-        return db.entry(for: LibraryItem(source: .epic, id: "epic:\(appName)", title: title, bottleName: nil,
-                                         installed: true, epicAppName: appName))
+        return db.entry(forEpicApp: appName, title: title)
     }
 
     public struct InstalledGame: Codable, Sendable {

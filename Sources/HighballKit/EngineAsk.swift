@@ -90,7 +90,7 @@ extension GamePageCopy {
                 return engineAskOtherArch(recipe: recipe, manifest: manifest, name: name, installed: installed, carriesGame: carriesGame)
                     + memoryNote(recipe: recipe, memoryMB: memoryMB)
             }
-            return engineAskBody(recipe: recipe, manifest: manifest, name: name, installed: installed, others: others)
+            return engineAskBody(recipe: recipe, manifest: manifest, name: name, installed: installed, others: others, carriesGame: carriesGame)
                 + differenceNote(manifest, besides: current) + memoryNote(recipe: recipe, memoryMB: memoryMB)
         }
         // Without the manifest of the fitting environment's engine, its short name, as before: never a revision it may not be on.
@@ -179,20 +179,41 @@ extension GamePageCopy {
                             short.needGB, short.haveGB)
     }
 
-    private static func engineAskBody(recipe: Recipe, manifest: EngineManifest, name: String, installed: Bool, others: Int) -> String {
+    /// `carriesGame`: a new environment gets the game installed here as a clone (AppState.createEnvironment), whatever
+    /// the architecture. Only the other-architecture copy said so. This one said the game had to be installed again,
+    /// which steered a player away from the new environment and toward moving this one, with every other program in
+    /// it (the review of 0.10.33).
+    private static func engineAskBody(recipe: Recipe, manifest: EngineManifest, name: String, installed: Bool, others: Int,
+                                      carriesGame: Bool) -> String {
         let download = installed ? "" : String(format: L10n.translate(", after a download of about %@"), downloadSize(manifest))
         let verified = isVerified(recipe, on: manifest, named: name)
         if others == 0 {
-            let text = verified
-                ? L10n.translate("%@ is verified on the %@ engine, and this environment is not on it. Moving this environment switches it there%@ and keeps everything installed; the Windows setup re-runs when needed, a minute or two. A new environment starts empty, so the game has to be installed again.")
-                : L10n.translate("%@ is set up for the %@ engine, and this environment is not on it. Moving this environment switches it there%@ and keeps everything installed. The Windows setup re-runs when needed, which takes a minute or two. A new environment starts empty, so the game has to be installed again.")
+            let text: String
+            switch (verified, carriesGame) {
+            case (true, false):
+                text = L10n.translate("%@ is verified on the %@ engine, and this environment is not on it. Moving this environment switches it there%@ and keeps everything installed; the Windows setup re-runs when needed, a minute or two. A new environment starts empty, so the game has to be installed again.")
+            case (false, false):
+                text = L10n.translate("%@ is set up for the %@ engine, and this environment is not on it. Moving this environment switches it there%@ and keeps everything installed. The Windows setup re-runs when needed, which takes a minute or two. A new environment starts empty, so the game has to be installed again.")
+            case (true, true):
+                text = L10n.translate("%@ is verified on the %@ engine, and this environment is not on it. Moving this environment switches it there%@ and keeps everything installed. The Windows setup re-runs when needed, which takes a minute or two. A new environment gets a Steam of its own, and the game installed here comes along without a new download or extra disk space.")
+            case (false, true):
+                text = L10n.translate("%@ is set up for the %@ engine, and this environment is not on it. Moving this environment switches it there%@ and keeps everything installed. The Windows setup re-runs when needed, which takes a minute or two. A new environment gets a Steam of its own, and the game installed here comes along without a new download or extra disk space.")
+            }
             return String(format: text, recipe.title, name, download)
         }
         let programs = others == 1 ? L10n.translate("the other program installed here") : String(format: L10n.translate("the %d other programs installed here"), others)
-        let text = verified
-            ? L10n.translate("%@ is verified on the %@ engine, and this environment is not on it. A new environment keeps %@ where they are and starts empty, so the game has to be installed again. Moving this environment switches it there%@ and keeps everything installed, but %@ then run on that engine too, which suits some games and not others; the Windows setup re-runs when needed, a minute or two.")
+        let text: String
+        switch (verified, carriesGame) {
+        case (true, false):
+            text = L10n.translate("%@ is verified on the %@ engine, and this environment is not on it. A new environment keeps %@ where they are and starts empty, so the game has to be installed again. Moving this environment switches it there%@ and keeps everything installed, but %@ then run on that engine too, which suits some games and not others; the Windows setup re-runs when needed, a minute or two.")
+        case (false, false):
             // Worded for one program as for several, since the same phrase fills both places.
-            : L10n.translate("%@ is set up for the %@ engine, and this environment is not on it. A new environment leaves %@ untouched and starts empty, so the game has to be installed again. Moving this environment switches it there%@ and keeps everything installed, but %@ would then run on that engine too, which suits some games and not others. The Windows setup re-runs when needed, which takes a minute or two.")
+            text = L10n.translate("%@ is set up for the %@ engine, and this environment is not on it. A new environment leaves %@ untouched and starts empty, so the game has to be installed again. Moving this environment switches it there%@ and keeps everything installed, but %@ would then run on that engine too, which suits some games and not others. The Windows setup re-runs when needed, which takes a minute or two.")
+        case (true, true):
+            text = L10n.translate("%@ is verified on the %@ engine, and this environment is not on it. A new environment leaves %@ untouched, and the game installed here comes along without a new download or extra disk space. Moving this environment switches it there%@ and keeps everything installed, but %@ would then run on that engine too, which suits some games and not others. The Windows setup re-runs when needed, which takes a minute or two.")
+        case (false, true):
+            text = L10n.translate("%@ is set up for the %@ engine, and this environment is not on it. A new environment leaves %@ untouched, and the game installed here comes along without a new download or extra disk space. Moving this environment switches it there%@ and keeps everything installed, but %@ would then run on that engine too, which suits some games and not others. The Windows setup re-runs when needed, which takes a minute or two.")
+        }
         return String(format: text, recipe.title, name, programs, download, programs)
     }
 }
