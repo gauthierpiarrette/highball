@@ -3063,8 +3063,9 @@ final class AppState {
                     let installs = SteamLibrary.installSignature(of: bottle)
                     await MainActor.run { [self] in self.steamInstallsMayHaveChanged(bottle.name, signature: installs) }
                     // Steam can park a launch on a dialog nobody sees (issue #74).
-                    if let waiting = SteamGameAction.pending(steamRoot: root) {
-                        await MainActor.run { [self] in self.steamIsWaitingForAnAnswer(waiting, in: bottle) }
+                    let waits = SteamGameAction.pending(steamRoot: root)
+                    if !waits.isEmpty {
+                        await MainActor.run { [self] in self.steamIsWaitingForAnAnswer(waits, in: bottle) }
                     }
                 }
                 try? await Task.sleep(for: .seconds(8))
@@ -3090,17 +3091,21 @@ final class AppState {
         }
     }
 
-    /// Launch attempts already reported, so one dialog is mentioned once and not every 8 seconds.
+    /// Waits already reported, so one dialog is mentioned once and not every 8 seconds. Each key
+    /// carries the wait's own time (`Pending.key`), so the same game waiting again after Steam
+    /// restarted, under the same ActionID, is mentioned again.
     @ObservationIgnored private var steamWaitsReported: Set<String> = []
 
     /// Steam stopped a launch and is waiting for the player to answer something in its own window
     /// — usually a publisher licence agreement (issue #74). Nothing is wrong with the game: the
     /// process starts and then sits there, every log is clean, and if the Steam window is behind
     /// another one the dialog is never seen. Say what is happening and put the window in front.
-    func steamIsWaitingForAnAnswer(_ waiting: SteamGameAction.Pending, in bottle: Bottle) {
-        let key = "\(bottle.name)#\(waiting.appID)#\(waiting.actionID)#\(waiting.task)"
-        guard !steamWaitsReported.contains(key) else { return }
-        steamWaitsReported.insert(key)
+    /// `waits` come newest first, and the newest one not mentioned yet is mentioned, so a dialog
+    /// still standing behind a newer one is mentioned at the next poll.
+    func steamIsWaitingForAnAnswer(_ waits: [SteamGameAction.Pending], in bottle: Bottle) {
+        func key(_ wait: SteamGameAction.Pending) -> String { "\(bottle.name)#\(wait.key)" }
+        guard let waiting = waits.first(where: { !steamWaitsReported.contains(key($0)) }) else { return }
+        steamWaitsReported.insert(key(waiting))
         let name = SteamLibrary.games(in: bottle).first { $0.appid == waiting.appID }?.name
         let message = SteamGameAction.message(for: waiting, name: name)
         appendLog(message)
