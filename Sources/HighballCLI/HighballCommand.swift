@@ -251,7 +251,6 @@ struct Bottle: AsyncParsableCommand {
             let b = try BottleStore().get(name)
             let eng = try EngineStore().engine(b.settings.engineID)
             let wanted = try b.environment(engine: eng)
-            let wantedRenderer = SteamRestart.rendererName(ofLive: wanted)
             let custom = Array(b.settings.environment.keys).sorted()
             let root = b.url.resolvingSymlinksInPath().path
             var mismatches = 0
@@ -268,13 +267,16 @@ struct Bottle: AsyncParsableCommand {
                 var why: String? = nil
                 if kind == "program", env["WINEPREFIX"] != nil {
                     // A program under a pinned program's folder is judged against that pin's
-                    // environment (renderer and variables), which is what launched it.
-                    var expected = wanted, expectedRenderer = wantedRenderer
-                    if let pin = HighballKit.Bottle.pin(owning: argv0, in: b.settings.pins, driveC: b.driveC),
-                       let e = try? b.environment(engine: eng, renderer: pin.renderer, extra: pin.environment) {
-                        expected = e; expectedRenderer = SteamRestart.rendererName(ofLive: e)
+                    // environment (renderer and variables), which is what launched it. When several
+                    // pins share the folder, any of them can have started a helper there, so it is
+                    // a mismatch only when it matches none of them (Bottle.pins(owning:)).
+                    let stacks = HighballKit.Bottle.pins(owning: argv0, in: b.settings.pins, driveC: b.driveC).compactMap {
+                        try? b.environment(engine: eng, renderer: $0.renderer, extra: $0.environment)
                     }
-                    why = SteamRestart.reason(live: env, wanted: expected, wantedRenderer: expectedRenderer, custom: custom)
+                    let reasons = (stacks.isEmpty ? [wanted] : stacks).map {
+                        SteamRestart.reason(live: env, wanted: $0, wantedRenderer: SteamRestart.rendererName(ofLive: $0), custom: custom)
+                    }
+                    why = reasons.contains { $0 == nil } ? nil : reasons.first ?? nil
                     if why != nil { mismatches += 1 }
                 }
                 return (pid, kind, exe, renderer, sync, vars, why)

@@ -170,6 +170,15 @@ final class SteamRootTests: XCTestCase {
         XCTAssertEqual(Bottle.pin(owning: #"C:\Program Files\Steam\steam.exe"#, in: [steam, rockstar], driveC: x64.driveC)?.environment["WINEMSYNC"], "0")
         XCTAssertEqual(Bottle.pin(owning: #"C:\Program Files\Rockstar Games\Launcher\Launcher.exe"#, in: [steam, rockstar], driveC: x64.driveC)?.name, "Rockstar Launcher")
         XCTAssertNil(Bottle.pin(owning: helper, in: [steam, rockstar]), "by its path alone, as before")
+        // A pin added by hand in Program Files\Steam is stored there and has a longer path than steam.exe's: Steam's own
+        // pin still owns steam.exe, whichever comes first (the #989 end-to-end check, 2026-12-26).
+        let uninstall = Pin(name: "Steam uninstaller", path: "Program Files/Steam/uninstall.exe")
+        for pins in [[steam, uninstall], [uninstall, steam]] {
+            XCTAssertEqual(Bottle.pin(owning: #"C:\Program Files\Steam\steam.exe"#, in: pins, driveC: x64.driveC)?.name, "Steam")
+            XCTAssertEqual(Bottle.pin(owning: #"C:\Program Files\Steam\uninstall.exe"#, in: pins, driveC: x64.driveC)?.name, "Steam uninstaller")
+            XCTAssertEqual(Set(Bottle.pins(owning: helper, in: pins, driveC: x64.driveC).map(\.name)), ["Steam", "Steam uninstaller"],
+                           "steamwebhelper.exe is judged against both, so the Steam pin's sync off counts")
+        }
         // With Steam in (x86) its pin owns the (x86) programs and nothing in Program Files, as before.
         let both = try environment(x86: .whole, x64: .whole)
         XCTAssertEqual(Bottle.pin(owning: #"C:\Program Files (x86)\Steam\bin\cef\cef.win7x64\steamwebhelper.exe"#, in: [steam, rockstar], driveC: both.driveC)?.name, "Steam")
