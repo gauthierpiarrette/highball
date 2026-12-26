@@ -283,13 +283,7 @@ struct TroubleshootingPane: View {
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 10) {
                 Button(L("Show the logs folder")) { NSWorkspace.shared.open(state.paths.logs) }
-                Button(L("Report a problem…")) {
-                    let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
-                    Task.detached {
-                        let url = BugReport.url(version: version)
-                        await MainActor.run { NSWorkspace.shared.open(url) }
-                    }
-                }
+                Button(L("Report a problem…")) { ProblemReport.open() }
                 Button(L("Show the last background task")) { showLog = true }
             }
             if let b = state.defaultBottle {

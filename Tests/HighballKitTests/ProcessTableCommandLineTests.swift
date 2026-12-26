@@ -23,6 +23,7 @@ final class ProcessTableCommandLineTests: XCTestCase {
                                        z("COMMAND_MODE=unix2003"), z("WINEMSYNC=1"), z("HOME=/Users/x"),
                                        nuls(2), z("executable_path=\(loader)")])
         let parsed = try XCTUnwrap(ProcessTable.commandLineAndEnvironment(procargs: bytes))
+        XCTAssertEqual(parsed.executablePath, loader)
         XCTAssertEqual(parsed.arguments, ["ProbeGame.exe"])
         XCTAssertEqual(parsed.environment["WINEPREFIX"], "/Users/x/Library/Application Support/Highball/bottles/Games")
         XCTAssertEqual(parsed.environment["COMMAND_MODE"], "unix2003")
@@ -43,6 +44,7 @@ final class ProcessTableCommandLineTests: XCTestCase {
         let bytes = procargs(argc: 3, [z("/bin/sleep"), nuls(6), z("sleep"), z("-x"), z("10"),
                                        z("PATH=/usr/bin:/bin"), z("LANG=C"), z("NOEQUALS"), z("EMPTY=")])
         let parsed = try XCTUnwrap(ProcessTable.commandLineAndEnvironment(procargs: bytes))
+        XCTAssertEqual(parsed.executablePath, "/bin/sleep")
         XCTAssertEqual(parsed.arguments, ["sleep", "-x", "10"])
         XCTAssertEqual(parsed.environment, ["PATH": "/usr/bin:/bin", "LANG": "C", "EMPTY": ""], "an entry without = is left out")
     }
@@ -83,10 +85,38 @@ final class ProcessTableCommandLineTests: XCTestCase {
         }
     }
 
-    /// The real thing for an ordinary process: this test's own command line.
+    /// The paths a Wine loader runs under. The Wine 11 engine r35's were measured, for the first
+    /// process and its children alike, Wine 10's comes from its source, an arm64 engine's is a link
+    /// to the signed helper (WineLoaderHelper). The server, the x87 sidecar and Mac programs are none.
+    func testWineLoaderPaths() {
+        let engines = "/Users/x/Library/Application Support/Highball/engines"
+        let helper = WineLoaderHelper.binary(inAppBundle: URL(fileURLWithPath: "/Applications/Highball.app")).path
+        for path in ["\(engines)/x64-crossover26.3-r35/engine/lib/wine/x86_64-unix/wine",
+                     "\(engines)/x64-crossover26.3-r35/engine/bin/wine",
+                     "\(engines)/x64-sikarugir10.0_6-r30/engine/lib/wine/../../bin/wine",
+                     "\(engines)/arm64-wine11.18-r1/engine/lib/wine/aarch64-unix/wine", helper,
+                     "/usr/local/bin/wine64", "/opt/wine/bin/wine-preloader", "/opt/wine/bin/wine64-preloader",
+                     // CrossOver's link to its loader under the program's name, with WINEDLLPATH set.
+                     "/var/folders/ab/cd/T/winetemp-16777229-123456-501-20/Spider-Man2.exe"] {
+            XCTAssertTrue(ProcessTable.isWineLoader(executablePath: path), path)
+        }
+        for path in ["\(engines)/x64-crossover26.3-r35/engine/lib/wine/../../bin/wineserver",
+                     "\(engines)/x64-crossover26.3-r35/x87sidecar/x87sidecar", "/bin/zsh", "/usr/local/bin/mono",
+                     "/Users/x/.build/debug/highball", "C:\\Games\\Wine\\Game.exe", "",
+                     "/var/folders/ab/cd/T/winetemp-notes.txt", "/Users/x/winetemplates/Game"] {
+            XCTAssertFalse(ProcessTable.isWineLoader(executablePath: path), path)
+        }
+    }
+
+    /// The real thing for an ordinary process: this test's own command line, and the path it was
+    /// started by, which is the file proc_pidpath names once both are resolved.
     func testOurOwnProcessReadsBack() throws {
         let parsed = try XCTUnwrap(ProcessTable.commandLineAndEnvironment(of: getpid()))
         XCTAssertEqual(parsed.arguments, CommandLine.arguments)
+        var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        XCTAssertGreaterThan(proc_pidpath(getpid(), &buffer, UInt32(buffer.count)), 0)
+        XCTAssertEqual(URL(fileURLWithPath: parsed.executablePath).resolvingSymlinksInPath().path,
+                       URL(fileURLWithPath: String(cString: buffer)).resolvingSymlinksInPath().path)
         if !parsed.environment.isEmpty {   // empty when the kernel hides it, as for Apple's own programs
             XCTAssertEqual(parsed.environment["PATH"], ProcessInfo.processInfo.environment["PATH"])
         }

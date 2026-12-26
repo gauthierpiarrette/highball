@@ -509,21 +509,289 @@ extension RegressionTests {
 
 extension RegressionTests {
     // Issue #21 cost five diagnostic rounds because a frozen game leaves no evidence: no crash,
-    // no exit, no fresh log lines. The report flow now samples live game processes. The parser
-    // must find the game and never the wine plumbing or launchers around it.
+    // no exit, no fresh log lines. The report flow now samples live game processes. The rule
+    // must find the game and never the Wine plumbing or launchers around it, in whatever form
+    // Wine shows its command line: the Windows one for a program another Windows program
+    // started, the Mac path only for one started by its Mac path (highball#910, a game on an
+    // external disk whose report had no sample).
+    /// The path every Windows process of the Wine 11 engine r35 was started by, measured from
+    /// KERN_PROCARGS2 (ProcessTable.isWineLoader).
+    private static let r35Loader = "/Users/u/Library/Application Support/Highball/engines/x64-crossover26.3-r35/engine/lib/wine/x86_64-unix/wine"
+    private static let reportPrefix = "/Users/u/Library/Application Support/Highball/bottles/B"
+
+    /// A Windows program a Wine loader started. Memory in KB: a footprint, and a resident size
+    /// that is the footprint unless given.
+    private func wine(_ pid: Int32, _ arguments: [String], _ footprint: UInt64 = 100 << 10, resident: UInt64? = nil,
+                      prefix: String = RegressionTests.reportPrefix) -> BugReport.LiveProcess {
+        (ProcessFacts(pid: pid, arguments: arguments, workingDirectory: nil, isWine: true), Self.r35Loader, prefix,
+         footprint << 10, (resident ?? footprint) << 10)
+    }
+    /// A Mac program Wine started: the prefix in its environment, its own executable.
+    private func wineStarted(_ pid: Int32, _ executable: String, _ arguments: [String]) -> BugReport.LiveProcess {
+        (ProcessFacts(pid: pid, arguments: arguments, workingDirectory: nil, isWine: true), executable, Self.reportPrefix, 900 << 20, 900 << 20)
+    }
+    /// A Mac program outside every prefix.
+    private func mac(_ pid: Int32, _ arguments: [String]) -> BugReport.LiveProcess {
+        (ProcessFacts(pid: pid, arguments: arguments, workingDirectory: nil, isWine: false), arguments.first ?? "", nil, 900 << 20, 900 << 20)
+    }
+
     func testGameProcessParserFindsTheGameNotThePlumbing() {
-        let ps = """
-          312 /Users/u/Library/Application Support/Highball/bottles/B/drive_c/Program Files (x86)/Steam/steam.exe -silent
-          410 /Users/u/Library/Application Support/Highball/bottles/B/drive_c/Program Files (x86)/Steam/steamapps/common/csgo legacy/csgo.exe -steam -novid
-          411 C:\\windows\\system32\\winedevice.exe
-          500 /Users/u/Library/Application Support/Highball/bottles/B/drive_c/windows/system32/rundll32.exe d3d9.dll,Direct3DCreate9
-          600 /Users/u/.build/debug/highball run B something
-          700 /bin/zsh -c grep csgo.exe somewhere
-          801 /Users/u/Library/Application Support/Highball/bottles/B/drive_c/Games/Some Game/Game.exe -windowed
-        """
-        let found = BugReport.gameProcesses(fromPS: ps)
+        let bottle = Self.reportPrefix + "/drive_c"
+        let processes: [BugReport.LiveProcess] = [
+            // Steam's client and helpers, by Mac path and by Windows path.
+            wine(312, ["\(bottle)/Program Files (x86)/Steam/steam.exe", "-silent"]),
+            wine(313, [#"C:\Program Files (x86)\Steam\bin\cef\cef.win64\steamwebhelper.exe"#, "-lang=en_US"]),
+            wine(314, [#"C:\Program Files (x86)\Steam\steam.exe"#]),
+            wine(315, [#"c:\program files (x86)\steam\x86launcher.exe"#, "4465480"]),
+            wine(316, [#"C:\Program Files (x86)\Steam\gameoverlayui64.exe"#, "-pid", "410"]),
+            wine(317, [#"C:\Program Files (x86)\Steam\bin\steamservice.exe"#, "/RunAsService"]),
+            wine(318, ["\(bottle)/Program Files (x86)/Steam/bin/SomethingSteamAddsLater.exe"]),
+            // The old cases: a Steam game by Mac path, Wine's services and Windows' programs.
+            wine(410, ["\(bottle)/Program Files (x86)/Steam/steamapps/common/csgo legacy/csgo.exe", "-steam", "-novid"]),
+            wine(411, [#"C:\windows\system32\winedevice.exe"#]),
+            wine(500, ["\(bottle)/windows/system32/rundll32.exe", "d3d9.dll,Direct3DCreate9"]),
+            wineStarted(600, "/Users/u/.build/debug/highball", ["/Users/u/.build/debug/highball", "run", "B", "something"]),
+            mac(700, ["/bin/zsh", "-c", "grep csgo.exe somewhere"]),
+            wine(801, ["\(bottle)/Games/Some Game/Game.exe", "-windowed"]),
+            // Wine's services and plumbing by their Windows path, as Wine shows them.
+            wine(900, [#"C:\windows\system32\plugplay.exe"#]),
+            wine(901, [#"C:\windows\system32\services.exe"#]),
+            wine(902, [#"C:\windows\system32\svchost.exe"#, "-k", "LocalServiceNetworkRestricted"]),
+            wine(903, [#"C:\windows\system32\rpcss.exe"#]),
+            wine(904, ["\(bottle)/windows/system32/ping.exe", "-n", "150", "127.0.0.1"]),
+            wine(905, [#"C:\Windows\SysWOW64\rundll32.exe"#, "shell32.dll,Control_RunDLL"]),
+            wine(906, [#"C:\windows\system32\cmd.exe"#, "/c", "start.bat"]),
+            wine(907, [#"C:\windows\system32\conhost.exe"#, "--unix", "--width", "80"]),
+            wine(908, [#"C:\windows\explorer.exe"#, "/desktop"]),
+            wine(909, ["cmd.exe", "/c", "launch.bat"]),
+            wine(912, ["msiexec.exe", "/i", "setup.msi"]),
+            wine(910, [#"C:\windows\system32\winedbg.exe"#, "--auto", "4242", "180"]),
+            wineStarted(911, "/Users/u/Library/Application Support/Highball/engines/x64-crossover26.3-r35/engine/lib/wine/../../bin/wineserver",
+                        ["/Users/u/Library/Application Support/Highball/engines/x64-crossover26.3-r35/engine/lib/wine/../../bin/wineserver"]),
+            // Not Wine, though an .exe stands in its command line.
+            mac(920, ["/usr/local/bin/mono", "foo.exe"]),
+            mac(921, ["mono", "foo.exe"]),
+            mac(922, [#"C:\Games\NotWine\Game.exe"#]),
+            // A Mac program Wine started carries its environment, and its program is no .exe.
+            wineStarted(923, "/usr/local/bin/mono", ["/usr/local/bin/mono", "foo.exe"]),
+            wineStarted(924, "/bin/zsh", ["/bin/zsh", "-c", "grep csgo.exe somewhere"]),
+        ]
+        let found = BugReport.gameProcesses(among: processes)
         XCTAssertEqual(found.map(\.pid), [410, 801])
         XCTAssertEqual(found.map(\.exe), ["csgo.exe", "game.exe"])
+
+        // A Steam game by its Windows path, unquoted and split by its spaces, or quoted.
+        let steamGame = BugReport.gameProcesses(among: [
+            wine(1001, [#"C:\Program"#, #"Files"#, #"(x86)\Steam\steamapps\common\Some"#, #"Game\Game.exe"#, "-novid"]),
+            wine(1002, [#""D:\SteamLibrary\steamapps\common\Other Game\Other.EXE""#, "-dx11"], 50 << 10),
+        ])
+        XCTAssertEqual(steamGame.map(\.pid), [1001, 1002])
+        XCTAssertEqual(steamGame.map(\.exe), ["game.exe", "other.exe"])
+
+        // A game on an external disk by its Mac path, no drive_c anywhere, and a launcher's child
+        // named by a relative path.
+        let elsewhere = BugReport.gameProcesses(among: [
+            wine(1101, ["/Volumes/KINGSTON 2T/pc games/Marvel's Spider-Man 2/Spider-Man2.exe"], 9000 << 10),
+            wine(1102, [#".\lib\windows-i686\ProbeGame.exe"#, "-renpy"], 400 << 10),
+        ])
+        XCTAssertEqual(elsewhere.map(\.pid), [1101, 1102])
+        XCTAssertEqual(elsewhere.map(\.exe), ["spider-man2.exe", "probegame.exe"])
+
+        // The frozen game holds far more memory than the crash reporters beside it, so a
+        // reporter listed first never takes its sample, and the two samples go largest first.
+        let withReporters = BugReport.gameProcesses(among: [
+            wine(1201, ["/Volumes/KINGSTON 2T/pc games/Marvel's Spider-Man 2/crs-handler.exe", "--pid", "1203"], 30 << 10),
+            wine(1202, [#"Z:\Volumes\KINGSTON 2T\pc games\Marvel's Spider-Man 2\crs-video.exe"#], 60 << 10),
+            wine(1203, ["/Volumes/KINGSTON 2T/pc games/Marvel's Spider-Man 2/Spider-Man2.exe"], 11000 << 10),
+        ])
+        XCTAssertEqual(withReporters.map(\.pid), [1203, 1202, 1201])
+        XCTAssertEqual(withReporters.prefix(2).map(\.exe), ["spider-man2.exe", "crs-video.exe"])
+
+        // The footprint ranks and not the resident size. A frozen game touches nothing, so under
+        // memory pressure its pages are compressed first, and a smaller helper still at work
+        // holds more of its own in memory. Measured on a 16 GB Mac with 13 GB of swap in use:
+        // a 200 MB Spider-Man2.exe stand-in read 960 KB resident and 206 MB of footprint, a
+        // working crs-video.exe 63 MB and 62 MB, two idle crs-handler.exe ones under 800 KB.
+        let underPressure = BugReport.gameProcesses(among: [
+            wine(1301, [#"Z:\Volumes\KINGSTON 2T\pc games\Marvel's Spider-Man 2\crs-video.exe"#], 62 << 10, resident: 63 << 10),
+            wine(1302, ["/Volumes/KINGSTON 2T/pc games/Marvel's Spider-Man 2/crs-handler.exe"], 42 << 10, resident: 784),
+            wine(1303, ["/Volumes/KINGSTON 2T/pc games/Marvel's Spider-Man 2/Spider-Man2.exe"], 206 << 10, resident: 960),
+            wine(1304, [#"C:\Program Files\Other\crs-handler.exe"#], 21 << 10, resident: 768),
+        ])
+        XCTAssertEqual(underPressure.prefix(2).map(\.pid), [1303, 1301])
+        XCTAssertEqual(underPressure.map(\.pid), [1303, 1301, 1302, 1304])
+
+        // The resident size breaks a tie of footprints, and the lower process id one of both.
+        let ties = BugReport.gameProcesses(among: [
+            wine(1403, [#"C:\Games\C.exe"#], 500, resident: 400),
+            wine(1402, [#"C:\Games\B.exe"#], 500, resident: 400),
+            wine(1401, [#"C:\Games\A.exe"#], 500, resident: 300),
+            wine(1404, [#"C:\Games\D.exe"#], 500, resident: 450),
+        ])
+        XCTAssertEqual(ties.map(\.pid), [1404, 1402, 1403, 1401])
+    }
+
+    /// The memory the ranking reads, for a real process and for none.
+    func testMemoryOfOurOwnProcess() throws {
+        let memory = try XCTUnwrap(ProcessTable.memory(of: getpid()))
+        XCTAssertGreaterThan(memory.footprint, 1 << 20)
+        XCTAssertGreaterThan(memory.resident, 1 << 20)
+        XCTAssertNil(ProcessTable.memory(of: Int32.max))
+    }
+
+    /// A Windows program a Wine loader started may be named without its .exe. cmd starts a
+    /// program it found on disk by the command as typed, so a batch file's `Game -windowed` reads
+    /// ["Game", "-windowed"], as its `ping -n 150 127.0.0.1` read ["ping", "-n", "150", "127.0.0.1"]
+    /// from `cmd /c` (measured on Wine 11 r35, 2026-12-26). The game is a candidate. Windows' own
+    /// tools, the loader before it took the program's command line, and a Mac program Wine started
+    /// are not.
+    func testAWineLoadedProgramWithoutExeIsACandidate() throws {
+        let prefix = FileManager.default.temporaryDirectory.appending(path: "hb-report-prefix-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: prefix) }
+        for file in ["drive_c/windows/system32/ping.exe", "drive_c/windows/system32/taskkill.exe",
+                     "drive_c/windows/syswow64/timeout.exe", "drive_c/windows/notepad.exe",
+                     "drive_c/windows/system32/find.exe", "drive_c/windows/system32/icacls.exe",
+                     "drive_c/windows/system32/sc.exe"] {
+            let url = prefix.appending(path: file)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            XCTAssertTrue(FileManager.default.createFile(atPath: url.path, contents: Data()))
+        }
+        let sidecar = "/Users/u/Library/Application Support/Highball/engines/x64-crossover26.3-r35/x87sidecar/x87sidecar"
+        let found = BugReport.gameProcesses(among: [
+            wine(1501, ["Game", "-windowed"], 3000 << 10, prefix: prefix.path),
+            // Windows' tools by their bare name, with or without .exe, found in the prefix's Windows folder.
+            wine(1502, ["ping", "-n", "150", "127.0.0.1"], 9000 << 10, prefix: prefix.path),
+            wine(1503, ["timeout", "/t", "30"], 9000 << 10, prefix: prefix.path),
+            wine(1504, ["notepad.exe"], 9000 << 10, prefix: prefix.path),
+            wine(1505, ["NOTEPAD"], 9000 << 10, prefix: prefix.path),
+            wine(1506, ["winedbg", "--auto", "4242", "180"], 9000 << 10, prefix: prefix.path),
+            // A switch ends the search for an .exe, so the one in taskkill's arguments names nothing.
+            wine(1507, ["taskkill", "/im", "Game.exe", "/f"], 9000 << 10, prefix: prefix.path),
+            // A Windows tool whose next word is an .exe is still that tool, never a joined path:
+            // found in the prefix's Windows folder, or one of Windows' programs by its name.
+            wine(1516, ["find", "Game.exe"], 9000 << 10, prefix: prefix.path),
+            wine(1517, ["icacls", "Game.exe", "/grant", "Everyone:F"], 9000 << 10, prefix: prefix.path),
+            wine(1518, ["sc", "create", "Svc", #"binpath=C:\Svc\svc.exe"#], 9000 << 10, prefix: prefix.path),
+            wine(1519, ["start", "Game.exe"], 9000 << 10, prefix: prefix.path),
+            wine(1520, ["explorer", "Game.exe"], 9000 << 10, prefix: prefix.path),
+            wine(1521, ["\"steam\"", "Game.exe"], 9000 << 10, prefix: prefix.path),
+            // The loader before it put the program's command line in place of its own, by its path
+            // as measured, or started by its bare name.
+            wine(1508, [Self.r35Loader, "cmd", "/c", "ping -n 150 127.0.0.1"], 9000 << 10),
+            wine(1509, ["wine", "Game.exe"], 9000 << 10),
+            // A Mac program Wine started is named by its own command line, an .exe only an argument.
+            wineStarted(1510, "/usr/local/bin/mono", ["mono", "foo.exe"]),
+            wineStarted(1511, "/bin/zsh", ["zsh", "-c", "grep csgo.exe"]),
+            mac(1512, ["zsh", "-c", "grep csgo.exe"]),
+            mac(1513, ["mono", "foo.exe"]),
+            // The x87 sidecar Wine starts a 32-bit program through, then the program it starts by
+            // the loader.
+            wineStarted(1514, sidecar, [sidecar, "--cooperative", Self.r35Loader, #"C:\Games\Old\Old.exe"#]),
+            wine(1515, [#"C:\Games\Old\Old.exe"#], 500 << 10),
+        ])
+        XCTAssertEqual(found.map(\.pid), [1501, 1515])
+        XCTAssertEqual(found.map(\.exe), ["game.exe", "old.exe"])
+    }
+
+    /// A Windows command line Wine split at the spaces of an unquoted path: the program is the
+    /// words up to the first one ending in .exe, whatever the first word, among the first 32.
+    func testASplitWindowsPathIsJoinedUpToItsExe() {
+        let jediAcademy = #"C:\Program Files (x86)\Steam\steamapps\common\STAR WARS Jedi Knight - Jedi Academy\GameData\jamp.exe"#
+        let externalLibrary = #"E:\Games\My Steam Library on the external disk\steamapps\common\STAR WARS Jedi Knight - Jedi Academy\GameData\jamp.exe"#
+        func split(_ line: String) -> [String] { line.split(separator: " ").map(String.init) }
+        XCTAssertEqual(split(jediAcademy).count, 9)
+        XCTAssertEqual(split(externalLibrary).count, 13)
+        XCTAssertEqual(BugReport.program(of: split(jediAcademy) + ["+set", "fs_game", "base"], wineLoaded: true), SessionWatch.pathForm(jediAcademy))
+        XCTAssertEqual(BugReport.program(of: split(externalLibrary), wineLoaded: true), SessionWatch.pathForm(externalLibrary))
+        XCTAssertEqual(BugReport.program(of: ["My", "Game.exe", "-windowed"], wineLoaded: true), "my game.exe")
+        XCTAssertEqual(BugReport.program(of: [#".\Game"#, #"Folder\Game.exe"#], wineLoaded: true), "./game folder/game.exe")
+        // The .exe as the 32nd word is found, as the 42nd it is not, and the first word stands.
+        let words = (1...30).map { "w\($0)" }
+        XCTAssertEqual(BugReport.program(of: [#"C:\A"#] + words + ["x.exe"], wineLoaded: true), "c:/a " + words.joined(separator: " ") + " x.exe")
+        XCTAssertEqual(BugReport.program(of: [#"C:\A"#] + words + (31...40).map { "w\($0)" } + ["x.exe"], wineLoaded: true), "c:/a")
+        // A switch ends the search.
+        XCTAssertEqual(BugReport.program(of: ["taskkill", "/im", "Game.exe"], wineLoaded: true), "taskkill")
+        XCTAssertEqual(BugReport.program(of: ["Launcher", "-run", "Game.exe"], wineLoaded: true), "launcher")
+        XCTAssertEqual(BugReport.program(of: ["zsh", "-c", "grep csgo.exe"], wineLoaded: true), "zsh")
+        // A Mac program's arguments are its own, never pieces of its program.
+        XCTAssertEqual(BugReport.program(of: ["mono", "foo.exe"], wineLoaded: false), "mono")
+        XCTAssertEqual(BugReport.program(of: ["zsh", "-c", "grep csgo.exe"], wineLoaded: false), "zsh")
+        XCTAssertEqual(BugReport.program(of: [#"C:\Program"#, #"Files\Game\Game.exe"#], wineLoaded: false), "c:/program")
+
+        let found = BugReport.gameProcesses(among: [
+            wine(1601, ["My", "Game.exe", "-windowed"], 300 << 10),
+            wine(1602, [#".\Game"#, #"Folder\Game.exe"#], 200 << 10),
+            wine(1603, split(jediAcademy) + ["+set", "fs_game", "base"], 900 << 10),
+            wine(1604, split(externalLibrary), 800 << 10),
+            wineStarted(1605, "/usr/local/bin/mono", ["mono", "foo.exe"]),
+            wineStarted(1606, "/bin/zsh", ["zsh", "-c", "grep csgo.exe"]),
+        ])
+        XCTAssertEqual(found.map(\.pid), [1603, 1604, 1601, 1602])
+        XCTAssertEqual(found.map(\.exe), ["jamp.exe", "jamp.exe", "my game.exe", "game.exe"])
+    }
+
+    /// Store clients and their helpers take no sample, by their file names, and by their folder
+    /// where the name is one a game ships too.
+    func testStoreClientsTakeNoSample() {
+        let found = BugReport.gameProcesses(among: [
+            wine(1701, [#"C:\Program Files\Electronic Arts\EA Desktop\EA Desktop\EADesktop.exe"#], 900 << 10),
+            wine(1702, [#"C:\Program Files\Electronic Arts\EA Desktop\EA Desktop\EABackgroundService.exe"#], 900 << 10),
+            wine(1703, [#"C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\upc.exe"#, "uplay://launch/720/0"], 900 << 10),
+            wine(1704, [#"C:\Program"#, "Files", #"(x86)\Ubisoft\Ubisoft Game Launcher\UplayWebCore.exe"#], 900 << 10),
+            wine(1705, [#"C:\Program Files (x86)\Battle.net\Battle.net.exe"#], 900 << 10),
+            wine(1706, [#"C:\Program Files (x86)\Battle.net\Battle.net Launcher.exe"#], 900 << 10),
+            wine(1707, [#"C:\ProgramData\Battle.net\Agent\Agent.exe"#], 900 << 10),
+            wine(1708, ["\(Self.reportPrefix)/drive_c/ProgramData/Battle.net/Agent/Agent.exe"], 900 << 10),
+            wine(1709, [#"C:\Program Files\Rockstar Games\Launcher\Launcher.exe"#, "-minmodeApp=gta5"], 900 << 10),
+            wine(1710, [#"C:\Program Files\Rockstar Games\Launcher\RockstarService.exe"#], 900 << 10),
+            wine(1711, [#"C:\Program Files\Rockstar Games\Social Club\SocialClubHelper.exe"#], 900 << 10),
+            wine(1712, [#"C:\Program Files (x86)\GOG Galaxy\GalaxyClient.exe"#], 900 << 10),
+            wine(1713, [#"C:\Program Files (x86)\GOG Galaxy\GalaxyCommunication.exe"#], 900 << 10),
+            // A game's own Launcher.exe or Agent.exe stays a candidate.
+            wine(1720, [#"C:\Program Files\Rockstar Games\Grand Theft Auto V\PlayGTAV.exe"#], 500 << 10),
+            wine(1721, [#"C:\Games\Some Game\Launcher.exe"#], 400 << 10),
+            wine(1722, [#"D:\Games\Spy\Agent.exe"#], 300 << 10),
+        ])
+        XCTAssertEqual(found.map(\.pid), [1720, 1721, 1722])
+    }
+
+    /// A Windows path written with `\\?\`, `\\.\` or `\??\` before it reads as the drive path it
+    /// names, so Windows' own folder and Steam's are still known by it.
+    func testDevicePathPrefixesAreStripped() {
+        XCTAssertEqual(BugReport.program(of: [#"\\?\C:\windows\system32\notepad.exe"#], wineLoaded: true), "c:/windows/system32/notepad.exe")
+        XCTAssertEqual(BugReport.program(of: [#"\\.\C:\Windows\SysWOW64\PING.EXE"#], wineLoaded: true), "c:/windows/syswow64/ping.exe")
+        XCTAssertEqual(BugReport.program(of: [#"\??\C:\windows\system32\notepad.exe"#], wineLoaded: true), "c:/windows/system32/notepad.exe")
+        XCTAssertEqual(BugReport.windowsForm("/users/u/game.exe"), "/users/u/game.exe")
+        let found = BugReport.gameProcesses(among: [
+            wine(1801, [#"\\?\C:\windows\system32\notepad.exe"#], 900 << 10),
+            wine(1802, [#"\\.\C:\Windows\SysWOW64\PING.EXE"#, "-n", "5", "127.0.0.1"], 900 << 10),
+            wine(1803, [#"\\?\C:\Program Files (x86)\Steam\bin\SomethingSteamAddsLater.exe"#], 900 << 10),
+            wine(1804, [#"\\?\D:\Games\Foo\Foo.exe"#, "-x"], 100 << 10),
+            wine(1805, [#"\\?\C:\Program"#, "Files", #"(x86)\Steam\steamapps\common\Bar\Bar.exe"#], 50 << 10),
+            wine(1806, [#"\??\C:\windows\system32\notepad.exe"#], 900 << 10),
+        ])
+        XCTAssertEqual(found.map(\.pid), [1804, 1805])
+        XCTAssertEqual(found.map(\.exe), ["foo.exe", "bar.exe"])
+    }
+
+    /// A sample that finishes counts, one still running at its deadline is stopped and does not,
+    /// so the report button never waits on a sample that hangs.
+    func testASampleThatHangsIsStoppedAtItsDeadline() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "hb-sample-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func tool(_ name: String, _ body: String) throws -> String {
+            let url = folder.appending(path: name)
+            try "#!/bin/sh\n\(body)\n".write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+            return url.path
+        }
+        let out = folder.appending(path: "out.txt")
+        XCTAssertTrue(BugReport.sample(pid: getpid(), into: out, deadline: 10, tool: try tool("quick", "exit 0")))
+        XCTAssertFalse(BugReport.sample(pid: getpid(), into: out, deadline: 10, tool: try tool("fails", "exit 3")))
+        let started = Date()
+        XCTAssertFalse(BugReport.sample(pid: getpid(), into: out, deadline: 0.5, tool: try tool("hangs", "exec /bin/sleep 30")))
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
     }
 
     // Launch args are DATA (db), and a workaround gated to one macOS must not leak onto

@@ -71,6 +71,21 @@ public enum ProcessTable {
         }
     }
 
+    /// A process's memory in bytes, or nil when it cannot be read (not ours, gone). The footprint
+    /// (`ri_phys_footprint`) is Activity Monitor's Memory column: the memory the process has
+    /// written, its compressed and swapped pages included. The resident size (`ri_resident_size`)
+    /// counts only the pages in memory now, and under memory pressure a process that touches
+    /// nothing has its pages compressed first (`BugReport.gameProcesses(among:)`).
+    static func memory(of pid: pid_t) -> (footprint: UInt64, resident: UInt64)? {
+        var info = rusage_info_v2()
+        // proc_pid_rusage takes the struct's address as its rusage_info_t pointer.
+        let status = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V2, $0) }
+        }
+        guard status == 0 else { return nil }
+        return (info.ri_phys_footprint, info.ri_resident_size)
+    }
+
     /// Resolves symlinks and private/tmp aliases the way the kernel reports them.
     static func canonical(_ path: String) -> String {
         URL(fileURLWithPath: path).resolvingSymlinksInPath().path
@@ -155,11 +170,11 @@ public enum ProcessTable {
         return matches
     }
 
-    /// Command line and environment of a process we own, from `KERN_PROCARGS2`. Nil when the
-    /// kernel refuses (not ours, restricted) or the process is gone. The environment comes back
-    /// empty for Apple platform binaries (`/bin/sleep`, `/bin/sh`); Wine's binaries are not
-    /// platform binaries, so theirs is readable.
-    public static func commandLineAndEnvironment(of pid: pid_t) -> (arguments: [String], environment: [String: String])? {
+    /// Command line, environment and executable path of a process we own, from `KERN_PROCARGS2`.
+    /// Nil when the kernel refuses (not ours, restricted) or the process is gone. The environment
+    /// comes back empty for Apple platform binaries (`/bin/sleep`, `/bin/sh`). Wine's binaries are
+    /// not platform binaries, so theirs is readable.
+    public static func commandLineAndEnvironment(of pid: pid_t) -> (arguments: [String], environment: [String: String], executablePath: String)? {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
         var size = 0
         guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return nil }
@@ -169,17 +184,22 @@ public enum ProcessTable {
     }
 
     /// The `KERN_PROCARGS2` bytes read in order: argc as an Int32, the executable path and the NULs
-    /// that pad it, argc strings, then the environment. An empty argument is kept where it stands.
-    /// Wine leaves a hole there: its loader moves the program's command line left over its own
-    /// path and zero fills the rest (ntdll's rebuild_argv), so the kernel's argc counts one string
-    /// more than the program has, and some 125 NULs sit before the environment. Split at every
-    /// NUL, the first environment entry came back as the last argument and was missing from the
-    /// environment (`["ProbeGame.exe", "COMMAND_MODE=unix2003"]` on Wine 10 r30 and Wine 11 r35),
-    /// and a WINEPREFIX that came first made a Wine process look like none (`ping -n 150 127.0.0.1`
-    /// read as five arguments, the fifth `WINEPREFIX=...`, Wine 10 r30, 2026-12-26). Empty
-    /// arguments at the end are dropped, entries without `=` left out of the environment. Nil for
-    /// a buffer that ends before its arguments do. Pure, so it is tested on bytes.
-    static func commandLineAndEnvironment(procargs bytes: [UInt8]) -> (arguments: [String], environment: [String: String])? {
+    /// that pad it, argc strings, then the environment. The executable path is the one the process
+    /// was started by, as it was given and not resolved: Wine 11's server read
+    /// `.../engine/lib/wine/../../bin/wineserver` there, `.../engine/bin/wineserver` from
+    /// proc_pidpath (measured 2026-12-26). For a Wine process it is the loader's path, whatever
+    /// command line Wine put in place of the loader's own (`isWineLoader`). An empty argument is
+    /// kept where it stands. Wine leaves a hole there: its loader moves the program's command line
+    /// left over its own path and zero fills the rest (ntdll's rebuild_argv), so the kernel's argc
+    /// counts one string more than the program has, and some 125 NULs sit before the environment.
+    /// Split at every NUL, the first environment entry came back as the last argument and was
+    /// missing from the environment (`["ProbeGame.exe", "COMMAND_MODE=unix2003"]` on Wine 10 r30
+    /// and Wine 11 r35), and a WINEPREFIX that came first made a Wine process look like none
+    /// (`ping -n 150 127.0.0.1` read as five arguments, the fifth `WINEPREFIX=...`, Wine 10 r30,
+    /// 2026-12-26). Empty arguments at the end are dropped, entries without `=` left out of the
+    /// environment. Nil for a buffer that ends before its arguments do. Pure, so it is tested on
+    /// bytes.
+    static func commandLineAndEnvironment(procargs bytes: [UInt8]) -> (arguments: [String], environment: [String: String], executablePath: String)? {
         let start = MemoryLayout<Int32>.size
         guard bytes.count > start else { return nil }
         let argc = Int(bytes.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) })
@@ -193,7 +213,7 @@ public enum ProcessTable {
             return String(decoding: bytes[at..<end], as: UTF8.self)
         }
         func skipNULs() { while at < bytes.count, bytes[at] == 0 { at += 1 } }
-        guard string() != nil else { return nil }   // the executable path
+        guard let executablePath = string() else { return nil }
         skipNULs()
         var arguments: [String] = []
         for _ in 0..<argc {
@@ -208,7 +228,33 @@ public enum ProcessTable {
             guard let eq = entry.firstIndex(of: "=") else { continue }
             environment[String(entry[..<eq])] = String(entry[entry.index(after: eq)...])
         }
-        return (arguments, environment)
+        return (arguments, environment, executablePath)
+    }
+
+    /// The file names a Wine loader runs under: `wine`, and on Wines before 9 `wine64` and the
+    /// preloaders that take their place (ntdll's preloader_exec).
+    static let wineLoaderNames: Set<String> = ["wine", "wine64", "wine-preloader", "wine64-preloader"]
+
+    /// Whether an executable path (`commandLineAndEnvironment`) is a Wine loader, so the process
+    /// runs a Windows program and its command line is the one Wine built for it. Wine starts every
+    /// Windows process through its loader, by `<folder of ntdll.so>/wine` where an engine has one
+    /// there and by the engine's `bin/wine` where it has not (ntdll's init_paths), and the kernel
+    /// keeps the path as it was given. Measured 2026-12-26 on the Wine 11 engine r35: the first
+    /// process, which Highball starts by `engine/bin/wine`, and the cmd.exe, ping and services.exe
+    /// it led to all read `.../engines/x64-crossover26.3-r35/engine/lib/wine/x86_64-unix/wine`
+    /// from KERN_PROCARGS2 and proc_pidpath alike. Wine 10.0 has no loader beside ntdll.so and
+    /// builds the path from its library folder, `.../engine/lib/wine/../../bin/wine` (its source,
+    /// not measured here). An arm64 engine's `lib/wine/aarch64-unix/wine` is a link to the `wine`
+    /// in Highball's signed WineLoader.app (WineLoaderHelper). When WINEDLLPATH is set, a
+    /// CrossOver-based engine's ntdll starts a Windows program by a link to its loader instead,
+    /// named after the program, in a `winetemp-...` folder of the user's temporary folder
+    /// (preloader_exec in the Wine 11 r35 ntdll.so, read from its code), so a path in such a folder
+    /// is a loader too. The server is no loader, and neither is the x87 sidecar Wine starts a
+    /// 32-bit program through, which leaves the program to a child it starts by the loader. Pure.
+    static func isWineLoader(executablePath path: String) -> Bool {
+        let file = path as NSString
+        return wineLoaderNames.contains(file.lastPathComponent)
+            || (file.deletingLastPathComponent as NSString).lastPathComponent.hasPrefix("winetemp-")
     }
 
     /// The wineserver currently serving a prefix, if one runs: its working directory is the
