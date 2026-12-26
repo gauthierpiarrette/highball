@@ -3473,10 +3473,28 @@ final class AppState {
                 if shown.crashedEarly { /* the forward exits at once by design; not a crash */ }
                 return
             }
+            // The stop that gives Steam's window sync off would end any program running here, so
+            // a busy environment keeps its server and Steam joins it (highball#862).
             if isSteamUI(pin), bottle.settings.sync != SyncMode.none {
-                try? runner.kill()                      // restart the wineserver so sync=none takes effect
-                try? await Task.sleep(for: .seconds(2))
-                extraEnvironment = ["WINEMSYNC": "0", "WINEESYNC": "0"]
+                // A stop still under way (Quit Steam, a display mode change) would leave a dying
+                // program and its server in view, so the look waits for it as start() does.
+                await PrefixStops.waitUntilStopped(bottle.url)
+                let idle = runner.isIdleApartFromSteamClient()
+                let serverRuns = idle || ProcessTable.liveServer(forPrefix: bottle.url) != nil
+                let liveSync = idle || !serverRuns ? nil : ProcessTable.liveServerSync(forPrefix: bottle.url)
+                switch SteamRestart.windowStart(sync: bottle.settings.sync, idle: idle, serverRuns: serverRuns, liveSync: liveSync) {
+                case .syncOff(let stop):
+                    if stop {
+                        try? runner.kill()                  // restart the wineserver so sync=none takes effect
+                        try? await Task.sleep(for: .seconds(2))
+                    }
+                    extraEnvironment = ["WINEMSYNC": "0", "WINEESYNC": "0"]
+                case .joinsRunningProgram:
+                    let mode = liveSync.map { " (\($0.rawValue))" } ?? ""
+                    await MainActor.run { self.appendLog("Steam's window starts with the environment's sync\(mode) because a program is running there. It may hang until that program quits and Steam is opened again") }
+                case .asIs:
+                    break
+                }
             }
             let extra = extraEnvironment
             var started = pin
