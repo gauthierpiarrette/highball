@@ -16,7 +16,8 @@ public struct Recipe: Codable, Sendable, Identifiable {
         case winetricks(verbs: [String], slow: String?)
         /// Set a persistent environment variable on the bottle.
         case environment(name: String, value: String)
-        /// Set the bottle's renderer.
+        /// Set the bottle's renderer. A mode the player set stays, as against the recipe's own `renderer`, and Automatic
+        /// then brings the step's mode (BottleSettings.heldBackRenderer). A preview route's steps set it as before.
         case renderer(Renderer)
         /// Set the bottle's synchronization mode (none | esync | msync).
         case sync(SyncMode)
@@ -392,6 +393,13 @@ public struct Recipe: Codable, Sendable, Identifiable {
         public var verified: GameDBEntry.VerifiedOn?
     }
     public var previewRoute: PreviewRoute?
+
+    /// The mode this recipe's renderer steps leave an environment in, the last one's, nil when it has none.
+    public var stepRenderer: Renderer? {
+        steps.reduce(nil as Renderer?) { last, step in
+            if case let .renderer(r) = step { return r } else { return last }
+        }
+    }
     /// Set on the recipe `route` makes: `note` is the route's, and applying it makes the mode the environment's own.
     public var previewRouteNote: String?
     public var isPreviewRoute: Bool { previewRouteNote != nil }
@@ -589,20 +597,35 @@ public struct RecipeRunner: Sendable {
         }
         // A recipe's renderer is a default, never an override: an explicit user choice wins
         // (issue #29 — the Steam recipe silently reset a d3dmetal bottle to dxmt).
+        // The player's own mode, which a renderer step leaves alone as the recipe's renderer does (see the step). A
+        // preview route's environment is the route's own: the route makes its mode the environment's below, the game
+        // page promises a route's steps whatever the environment's mode, and its renderer steps apply as they always did.
+        let explicitMode = bottle.settings.rendererExplicit && !recipe.isPreviewRoute
+        // The mode the recipe's renderer steps leave, the last one's. A recipe with such a step has its last word on the
+        // mode there, so when the recipe's renderer is held back the step decides and says what happened. A note that the
+        // bottle kept its own mode, followed by a step that set another, was untrue (Drunken Goddess Reflux's recipe on
+        // Wine 11 r36, found 2026-12-25).
+        let stepMode = recipe.stepRenderer
         if let r = recipe.renderer, recipe.gameRenderer == nil {
             let why = r.unavailableReason(in: engine)
             if let applied = Self.rendererToApply(recipeRenderer: r, settings: bottle.settings, available: why == nil) {
                 bottle.settings.renderer = applied
+            } else if stepMode != nil {
+                // The step notes it.
             } else if r.availability(in: engine) == .notShipped {
                 // A recipe written for every engine (Steam's suggests DXMT) on an engine that has
                 // no such mode at all (the arm64 line): nothing to fix, so no advice to switch engines.
                 notes.append("Kept this bottle's renderer (\(bottle.settings.renderer.rawValue)); the recipe suggests \(r.rawValue), which engine \(engine.id) does not have.")
-            } else if let why {
+            } else if let why, !explicitMode {
                 notes.append("Kept this bottle's renderer (\(bottle.settings.renderer.rawValue)); the recipe suggests \(r.rawValue): \(why)")
             } else {
+                // The player's own mode is why it stays. Advice to accept Apple's licence, or to switch engines, would
+                // change nothing for this recipe while that mode stands.
                 notes.append("Kept this bottle's renderer (\(bottle.settings.renderer.rawValue)); the recipe suggests \(r.rawValue).")
             }
         }
+        // Over an explicit mode the steps are weighed once, at the first, by the mode they leave.
+        var stepsWeighed = false
         // A route's mode is the environment's own, or the row's mode for the game's other route would replace it at
         // every launch (D3DMetal, which the native arm64 line does not have).
         if recipe.isPreviewRoute, recipe.gameRenderer == nil { bottle.settings.rendererExplicit = true }
@@ -757,7 +780,30 @@ public struct RecipeRunner: Sendable {
                     bottle.settings.environment[name] = value
                 }
             case let .renderer(r):
-                bottle.settings.renderer = r
+                // An explicit mode stands against a step as against the recipe's renderer (#29), as the environment
+                // page promises. A step that set it anyway left the mode marked as the player's, so every game in the
+                // environment then ran the recipe's mode as if the player had chosen it, under a note saying the
+                // bottle had kept its own (Drunken Goddess Reflux's recipe over a DXVK set by hand, found 2026-12-25).
+                // The mode the steps leave is kept for when the player goes back to Automatic, which then gets it as
+                // the steps would have set it (BottleSettings.heldBackRenderer). None is kept when it is the player's.
+                if explicitMode {
+                    if !stepsWeighed, let wanted = stepMode {
+                        stepsWeighed = true
+                        bottle.settings.heldBackRenderer = wanted == bottle.settings.renderer ? nil : wanted
+                        if wanted != bottle.settings.renderer {
+                            notes.append("Kept this bottle's own renderer (\(bottle.settings.renderer.rawValue)). The recipe asks for \(wanted.rawValue), and the bottle gets it if its graphics mode is set back to Automatic.")
+                        }
+                    }
+                } else {
+                    // Anywhere else the step sets the mode, also one the engine cannot run yet: with Apple's licence
+                    // not accepted, Play asks for it before a launch in that mode, and a mode the engine lacks falls
+                    // back at launch with a note (#61).
+                    bottle.settings.renderer = r
+                    bottle.settings.heldBackRenderer = nil
+                    if let why = r.unavailableReason(in: engine) {
+                        notes.append("Set this bottle's renderer to \(r.rawValue) as the recipe asks. \(GamePageCopy.sentenceCase(why))")
+                    }
+                }
             case let .sync(m):
                 bottle.settings.sync = m
             case let .winver(v):

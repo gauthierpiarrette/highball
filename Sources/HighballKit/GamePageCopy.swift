@@ -108,6 +108,12 @@ public enum GamePageCopy {
         let rowMode = entry?.effectiveRenderer(osMajor: osMajor)
         let direct3D12Mode = (rowMode?.servesDirect3D12 == true ? rowMode : nil) ?? .d3dmetal
         let givesWay = needsDirect3D12 && !bottleRenderer.servesDirect3D12 && (explicit || rowMode == nil)
+        // The mode the fix's renderer steps leave (the last one's) when the environment's own mode holds it back
+        // (RecipeRunner.apply). The plan's first line names it, and the steps below do not promise the switch.
+        let heldStep: Renderer? = {
+            guard explicit, let recipe, !recipe.isOptIn, let r = recipe.stepRenderer, r != bottleRenderer else { return nil }
+            return r
+        }()
         if entry?.nativeVulkan == true {
             items.append(WillDo(text: L10n.translate("Let it draw with Vulkan directly; the graphics mode does not apply to this game")))
         } else if let gameOverride {
@@ -123,6 +129,8 @@ public enum GamePageCopy {
         } else if explicit {
             if let wanted = entry?.effectiveRenderer(osMajor: osMajor), wanted != bottleRenderer {
                 items.append(WillDo(text: L10n.format("Use %@, your environment's setting. The database asks for %@, and an environment's own setting wins", String(describing: plainName(bottleRenderer)), String(describing: plainName(wanted)))))
+            } else if let heldStep {
+                items.append(WillDo(text: L10n.format("Use %@, your environment's setting. The fix asks for %@, and an environment's own setting wins", String(describing: plainName(bottleRenderer)), String(describing: plainName(heldStep)))))
             } else {
                 items.append(WillDo(text: L10n.format("Use %@, the environment's setting (set by you)", String(describing: plainName(bottleRenderer)))))
             }
@@ -151,6 +159,9 @@ public enum GamePageCopy {
             }
             for step in recipe.steps {
                 if variables > 6, case .environment = step { continue }
+                // A renderer step leaves an explicit mode alone (RecipeRunner.apply), so the plan does not promise the
+                // switch. The first line already says which mode the game gets, and names the fix's when nothing else does.
+                if explicit, case let .renderer(r) = step, r != bottleRenderer { continue }
                 guard let text = describe(step) else { continue }
                 items.append(WillDo(text: text, cost: applied ? nil : step.slowHint, done: applied))
             }
