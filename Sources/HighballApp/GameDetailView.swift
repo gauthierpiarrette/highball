@@ -182,7 +182,8 @@ struct GameDetailView: View {
             expandedDescription = false
             guard let appID = storeAppID else { loadingDetails = false; return }
             loadingDetails = true
-            let language: SteamGameDetailsStore.Language = Locale.preferredLanguages.first?.hasPrefix("fr") == true ? .french : .english
+            let language = SteamGameDetailsStore.language(for: L10n.currentLanguage,
+                                                         preferredLanguages: Locale.preferredLanguages)
             let details = await SteamGameDetailsStore.shared.details(appID: appID, language: language)
             guard !Task.isCancelled else { return }
             storeDetails = details
@@ -295,6 +296,7 @@ struct GameDetailView: View {
     /// "Today at 10:50", "Yesterday at 21:04", or the date.
     private static let syncedFormatter: DateFormatter = {
         let f = DateFormatter()
+        f.locale = L10n.locale
         f.dateStyle = .medium; f.timeStyle = .short; f.doesRelativeDateFormatting = true
         return f
     }()
@@ -333,7 +335,7 @@ struct GameDetailView: View {
     @ViewBuilder private func gogSettings(_ game: GOGStore.InstalledGame) -> some View {
         let cometOff = state.gogSettings.cometOff[game.id]
         HStack(alignment: .top, spacing: 12) {
-            Text(L("Achievements")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading).padding(.top, 2)
+            Text(L("Achievements")).font(.caption).foregroundStyle(.secondary).frame(width: Self.rowLabelWidth, alignment: .leading).padding(.top, 2)
             VStack(alignment: .leading, spacing: 4) {
                 Toggle(L("Achievements and stats (comet)"), isOn: Binding(
                     get: { cometOff == nil }, set: { state.gogSetComet($0, for: game.id) }))
@@ -345,7 +347,7 @@ struct GameDetailView: View {
             }
         }
         HStack(alignment: .top, spacing: 12) {
-            Text(L("Cloud saves")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading).padding(.top, 2)
+            Text(L("Cloud saves")).font(.caption).foregroundStyle(.secondary).frame(width: Self.rowLabelWidth, alignment: .leading).padding(.top, 2)
             VStack(alignment: .leading, spacing: 4) {
                 Toggle(L("Sync saves with GOG"), isOn: Binding(
                     get: { !state.gogSettings.cloudSavesOff.contains(game.id) }, set: { state.gogSetCloudSaves($0, for: game.id) }))
@@ -360,7 +362,7 @@ struct GameDetailView: View {
         }
         if !game.launchChoices.isEmpty {
             HStack(alignment: .top, spacing: 12) {
-                Text(L("Launch option")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading).padding(.top, 4)
+                Text(L("Launch option")).font(.caption).foregroundStyle(.secondary).frame(width: Self.rowLabelWidth, alignment: .leading).padding(.top, 4)
                 Picker("", selection: Binding(
                     get: { state.gogSettings.launchChoice[game.id] ?? -1 },
                     set: { state.gogSetLaunchChoice($0 < 0 ? nil : $0, for: game.id) })) {
@@ -373,7 +375,7 @@ struct GameDetailView: View {
         }
         if state.gogStore.hasManifest(game) {
             HStack(alignment: .top, spacing: 12) {
-                Text(L("Version")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading).padding(.top, 2)
+                Text(L("Version")).font(.caption).foregroundStyle(.secondary).frame(width: Self.rowLabelWidth, alignment: .leading).padding(.top, 2)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         Text(verbatim: game.buildID.map { String(format: L("GOG build %@"), $0) } ?? "GOG").font(.callout)
@@ -388,8 +390,7 @@ struct GameDetailView: View {
 
     private var libraryInfo: some View {
         VStack(alignment: .leading, spacing: 12) {
-            row(L("Source"), item.source == .steam ? "Steam" : item.source == .epic ? "Epic Games"
-                : item.source == .gog ? "GOG" : item.source == .battlenet ? "Battle.net" : L("Windows program"))
+            row(L("Source"), item.source.displayName)
             let owners = state.steamOwners(for: item)
             if let owners, state.steamAccounts(for: item).count > 1 { steamAccountRow(owners) }
             if let note = accountNote(owners) {
@@ -419,12 +420,12 @@ struct GameDetailView: View {
                 row(item.source == .steam ? L("Steam Cloud saves") : L("Saves"), Self.bytes(saves))
             }
             if let played = item.lastPlayed {
-                row(L("Last played"), played.formatted(date: .abbreviated, time: .shortened))
+                row(L("Last played"), played.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: L10n.locale)))
             }
             // Hiding keeps the game and its settings, it only leaves the library's grid and the
             // installed row (highball#445).
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(L("Library")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
+                Text(L("Library")).font(.caption).foregroundStyle(.secondary).frame(width: Self.rowLabelWidth, alignment: .leading)
                 if state.isHidden(item) {
                     Text(L("Hidden")).font(.callout)
                     Button(L("Show in library")) { state.setHidden(false, for: item) }.controlSize(.small)
@@ -583,7 +584,7 @@ struct GameDetailView: View {
                     }
                     Text(L("Highball can't update the Mac version yet: for a newer build, remove it and install it again."))
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 10) {
+                    adaptiveActions {
                         Button(L("Show in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([game.app ?? game.folder]) }
                         Button(L("Move the Mac version to the Trash…")) { state.pendingGOGMacTrash = item }.disabled(state.busy || state.isRunningNow(item))
                     }
@@ -605,7 +606,7 @@ struct GameDetailView: View {
                     }
                     Text(L("Highball checks for updates before Play. You can update first or play the installed version."))
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 10) {
+                    adaptiveActions {
                         Button(L("Show in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
                         Button(L("Remove the Mac version…")) { state.pendingEpicMacUninstall = item }.disabled(state.busy || state.isRunningNow(item))
                     }
@@ -626,13 +627,22 @@ struct GameDetailView: View {
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(.white.opacity(0.35)))
     }
 
-    static func bytes(_ count: Int64) -> String { ByteCountFormatter.string(fromByteCount: count, countStyle: .file) }
+    static func bytes(_ count: Int64) -> String { count.formatted(.byteCount(style: .file).locale(L10n.locale)) }
+
+    /// Long translated button titles need a second line in narrow game cards.
+    private func adaptiveActions<Actions: View>(spacing: CGFloat = 10, @ViewBuilder _ actions: () -> Actions) -> some View {
+        let content = actions()
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: spacing) { content }
+            VStack(alignment: .leading, spacing: 6) { content }
+        }
+    }
 
     /// How the game saves, said as what it does, with an explanation a click away: Steam Cloud's
     /// and Epic's cloud from their own data, GOG's per installed version from its settings.
     private var cloudSavesRow: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(L("Cloud saves")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
+            Text(L("Cloud saves")).font(.caption).foregroundStyle(.secondary).frame(width: Self.rowLabelWidth, alignment: .leading)
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(cloudSaveLines, id: \.self) { Text($0).font(.callout).fixedSize(horizontal: false, vertical: true) }
                 if item.source == .epic, epicCloudSaves, let app = item.epicAppName { epicCloudControls(app) }
@@ -861,7 +871,7 @@ struct GameDetailView: View {
                             .font(.callout).foregroundStyle(.secondary)
                         estimateText(macEstimate)
                     }
-                    HStack(spacing: 6) {
+                    adaptiveActions(spacing: 6) {
                         Button(L("Install the Windows version instead")) { state.install(item) }
                             .buttonStyle(.link).font(.callout).disabled(state.busy)
                         estimateText(windowsEstimate)
@@ -896,7 +906,7 @@ struct GameDetailView: View {
                             .font(.callout).foregroundStyle(.secondary)
                         estimateText(macEstimate)
                     }
-                    HStack(spacing: 6) {
+                    adaptiveActions(spacing: 6) {
                         Button(L("Install the Windows version instead")) { state.install(item) }
                             .buttonStyle(.link).font(.callout).disabled(state.busy || blocked)
                             .help(L("For when the Mac build lags behind or a mod needs the Windows one."))
@@ -946,7 +956,7 @@ struct GameDetailView: View {
                         .frame(width: 14)
                     Text(localizedWillDo(line)).font(.callout)
                     if let cost = line.cost {
-                        Text(cost).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        Text(L(cost)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -1010,7 +1020,7 @@ struct GameDetailView: View {
                         } else {
                             if let engine = state.engine(for: bottle) {
                                 HStack(alignment: .top, spacing: 12) {
-                                    Text(L("Mode for this game")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading).padding(.top, 4)
+                                    Text(L("Mode for this game")).font(.caption).foregroundStyle(.secondary).frame(width: Self.rowLabelWidth, alignment: .leading).padding(.top, 4)
                                     Picker("", selection: Binding(
                                         get: { state.rendererOverride(for: item)?.rawValue ?? "" },
                                         set: { state.setRendererOverride(Renderer(rawValue: $0), for: item.id) })) {
@@ -1025,13 +1035,13 @@ struct GameDetailView: View {
                                 }
                             }
                             HStack(alignment: .top, spacing: 12) {
-                                Text(L("Environment's mode")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading).padding(.top, 4)
+                                Text(L("Environment's mode")).font(.caption).foregroundStyle(.secondary).frame(width: Self.rowLabelWidth, alignment: .leading).padding(.top, 4)
                                 GraphicsModePicker(bottle: bottle)
                             }
                         }
                         if let emulated = state.displayModeEmulation(for: item) {
                             HStack(alignment: .top, spacing: 12) {
-                                Text(L("Display mode")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading).padding(.top, 2)
+                                Text(L("Display mode")).font(.caption).foregroundStyle(.secondary).frame(width: Self.rowLabelWidth, alignment: .leading).padding(.top, 2)
                                 VStack(alignment: .leading, spacing: 4) {
                                     // Two sources so the box can show partly on (a dash) when only
                                     // some of the programs it reads have the value. A click sets
@@ -1055,7 +1065,7 @@ struct GameDetailView: View {
                         let stored = state.displayChoice(for: item) ?? ""
                         let monitors = Monitor.connected()
                         HStack(alignment: .top, spacing: 12) {
-                            Text(L("Display")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading).padding(.top, 4)
+                            Text(L("Display")).font(.caption).foregroundStyle(.secondary).frame(width: Self.rowLabelWidth, alignment: .leading).padding(.top, 4)
                             VStack(alignment: .leading, spacing: 4) {
                                 Picker("", selection: Binding(
                                     get: { stored },
@@ -1072,7 +1082,7 @@ struct GameDetailView: View {
                         }
                         if item.source == .steam || item.source == .epic || item.source == .gog {
                             HStack(alignment: .top, spacing: 12) {
-                                Text(L("Launch arguments")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading).padding(.top, 4)
+                                Text(L("Launch arguments")).font(.caption).foregroundStyle(.secondary).frame(width: Self.rowLabelWidth, alignment: .leading).padding(.top, 4)
                                 VStack(alignment: .leading, spacing: 4) {
                                     TextField("", text: $argsText, prompt: Text(L("None")))
                                         .font(.body.monospaced()).frame(maxWidth: 360)
@@ -1093,7 +1103,7 @@ struct GameDetailView: View {
                         // A second route on a preview engine: Play asks once, and here it can be asked again.
                         if let offer = state.routeOffer(for: item) {
                             HStack(alignment: .top, spacing: 12) {
-                                Text(L("Other route")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
+                                Text(L("Other route")).font(.caption).foregroundStyle(.secondary).frame(width: Self.rowLabelWidth, alignment: .leading)
                                 Button(String(format: L("Try the %@ engine…"), GamePageCopy.shortEngineName(offer.manifest))) {
                                     state.pendingPreview = (offer.recipe, bottle, offer.manifest, item, nil)
                                 }.disabled(state.busy)
@@ -1105,7 +1115,7 @@ struct GameDetailView: View {
                         // could not be changed read as a dead end).
                         let offered = state.offeredEngines(for: bottle)
                         HStack(alignment: .top, spacing: 12) {
-                            Text(L("Engine")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading).padding(.top, offered.count > 1 ? 4 : 0)
+                            Text(L("Engine")).font(.caption).foregroundStyle(.secondary).frame(width: Self.rowLabelWidth, alignment: .leading).padding(.top, offered.count > 1 ? 4 : 0)
                             VStack(alignment: .leading, spacing: 4) {
                                 if offered.count > 1 {
                                     Picker("", selection: Binding(
@@ -1132,7 +1142,7 @@ struct GameDetailView: View {
                         let scoped = bottle.settings.environment(forGame: entry?.id)
                         if !scoped.isEmpty {
                             HStack(alignment: .top, spacing: 12) {
-                                Text(L("This game's variables")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
+                                Text(L("This game's variables")).font(.caption).foregroundStyle(.secondary).frame(width: Self.rowLabelWidth, alignment: .leading)
                                 VStack(alignment: .leading, spacing: 2) {
                                     ForEach(scoped.keys.sorted(), id: \.self) { key in
                                         Text("\(key)=\(scoped[key] ?? "")").font(.callout.monospaced()).textSelection(.enabled)
@@ -1143,7 +1153,7 @@ struct GameDetailView: View {
                             }
                         }
                         HStack(alignment: .firstTextBaseline, spacing: 12) {
-                            Text(L("Environment")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
+                            Text(L("Environment")).font(.caption).foregroundStyle(.secondary).frame(width: Self.rowLabelWidth, alignment: .leading)
                             Text(bottle.name).font(.callout)
                             NavigationLink(L("Environment settings…"), value: EnvironmentSettingsDestination(name: bottle.name)).controlSize(.small)
                             // An Epic game lives where its folder is, so it can move alone, where the
@@ -1173,7 +1183,7 @@ struct GameDetailView: View {
                         // tile follows it (highball#264).
                         ForEach(item.otherBottles, id: \.self) { other in
                             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                Text(L("Also installed in")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
+                                Text(L("Also installed in")).font(.caption).foregroundStyle(.secondary).frame(width: Self.rowLabelWidth, alignment: .leading)
                                 Text(other).font(.callout)
                                 let copy = item.homed(in: other)
                                 if copy.needsSteamUpdate, let environment = state.bottles.first(where: { $0.name == other }) {
@@ -1185,8 +1195,8 @@ struct GameDetailView: View {
                                 }
                             }
                         }
-                        HStack(alignment: .firstTextBaseline, spacing: 12) {
-                            Text(L("Files")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
+                        adaptiveActions(spacing: 12) {
+                            Text(L("Files")).font(.caption).foregroundStyle(.secondary).frame(width: Self.rowLabelWidth, alignment: .leading)
                             if let folder = state.programFolder(for: item) {
                                 Button(L("Show the game's folder")) { NSWorkspace.shared.open(folder) }.controlSize(.small)
                                     .help(L("Opens the game's own folder in the Finder, where mods and config files go."))
@@ -1209,7 +1219,7 @@ struct GameDetailView: View {
                         }
                         if item.installed {
                             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                Text(L("Saves")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
+                                Text(L("Saves")).font(.caption).foregroundStyle(.secondary).frame(width: Self.rowLabelWidth, alignment: .leading)
                                 Button(L("Copy save folder…")) { state.copyGameSaves(for: item, in: bottle) }
                                     .controlSize(.small).disabled(state.busy || running != nil)
                                     .help(L("Choose the game's local save folder and make a separate copy. Quit the game first."))
@@ -1217,14 +1227,14 @@ struct GameDetailView: View {
                         }
                         if let log = state.lastLaunchLog(for: item) {
                             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                Text(L("Log")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
+                                Text(L("Log")).font(.caption).foregroundStyle(.secondary).frame(width: Self.rowLabelWidth, alignment: .leading)
                                 Button(L("Show the last launch log")) { NSWorkspace.shared.open(log) }.controlSize(.small)
                                     .help(log.lastPathComponent)
                             }
                         }
                         if let fixRecipe, item.installed {
                             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                Text(L("Fix")).font(.caption).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
+                                Text(L("Fix")).font(.caption).foregroundStyle(.secondary).frame(width: Self.rowLabelWidth, alignment: .leading)
                                 Button(fixApplied ? String(format: L("Re-apply the %@ fix"), fixRecipe.title) : String(format: L("Apply the %@ fix now"), fixRecipe.title)) {
                                     state.applyRecipe(fixRecipe.id, to: bottle)
                                 }
@@ -1292,7 +1302,7 @@ struct GameDetailView: View {
         }
     }
 
-    static let rowLabelWidth: CGFloat = 110
+    static let rowLabelWidth: CGFloat = L10n.currentLanguage == .ru ? 145 : 110
 
     private func row(_ label: String, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {

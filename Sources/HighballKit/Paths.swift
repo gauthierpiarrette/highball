@@ -71,14 +71,14 @@ public struct HighballPaths: Sendable {
     ///
     /// A network share is not refused. Prefixes there have locking and speed problems of their
     /// own, so `locationWarning` tells the picker; the folder can still be used.
-    public static func locationProblem(_ url: URL, defaultHome: URL = defaultHome) -> String? {
+    public static func locationProblem(_ url: URL, defaultHome: URL = defaultHome, language: L10n.Language = .en) -> String? {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else { return "That folder does not exist." }
         guard fm.isWritableFile(atPath: url.path) else { return "Highball cannot write in that folder." }
         let target = url.standardizedFileURL.path + "/", base = defaultHome.standardizedFileURL.path + "/"
         if target.hasPrefix(base) || base.hasPrefix(target) { return "Pick a folder outside Highball's own data folder." }
-        if let why = windowsPathProblem(url) { return why }
+        if let why = windowsPathProblem(url, language: language) { return why }
         if (try? url.resourceValues(forKeys: [.volumeIsReadOnlyKey]))?.volumeIsReadOnly == true {
             return "That volume is read only."
         }
@@ -87,7 +87,7 @@ public struct HighballPaths: Sendable {
         // 2026-09-09: FAT32 4294967295, exFAT and APFS effectively unlimited).
         if let max = (try? url.resourceValues(forKeys: [.volumeMaximumFileSizeKey]))?.volumeMaximumFileSize,
            max < 4 << 30 {
-            return "That drive cannot store a file larger than \(max >> 30) GB, and game files are often bigger. Format it as APFS, or pick another drive."
+            return String(format: L10n.translate("That drive cannot store a file larger than %@ GB, and game files are often bigger. Format it as APFS, or pick another drive.", language: language), String(max >> 30))
         }
         return volumeProblem(url)
     }
@@ -98,12 +98,12 @@ public struct HighballPaths: Sendable {
     /// Z:\Users\a, which does not exist, so the very first Windows setup failed with "could not load
     /// kernel32.dll" (exit 53) on every try and Repair repeated it (highball#547, #446). Reproduced
     /// 2026-10-29 with a folder named "u." on engine r28; the same tree without the period boots.
-    public static func windowsPathProblem(_ url: URL) -> String? {
+    public static func windowsPathProblem(_ url: URL, language: L10n.Language = .en) -> String? {
         for part in url.standardizedFileURL.pathComponents where part != "/" {
             let bad = part.hasSuffix(".") || part.hasSuffix(" ")
                 || part.unicodeScalars.contains { "<>:\"|?*".unicodeScalars.contains($0) || $0.value < 0x20 }
             if bad {
-                return "Wine can't use Highball's folder because the folder \"\(part)\" in its path has a name Windows can't use (it ends with a period or a space, or holds one of <>:\"|?*). In Highball's settings, under Environments, use Change… to keep Highball's data in a folder outside it, such as one in /Users/Shared."
+                return String(format: L10n.translate("Wine can't use Highball's folder because the folder \"%@\" in its path has a name Windows can't use (it ends with a period or a space, or holds one of <>:\"|?*). In Highball's settings, under Environments, use Change… to keep Highball's data in a folder outside it, such as one in /Users/Shared.", language: language), part)
             }
         }
         return nil

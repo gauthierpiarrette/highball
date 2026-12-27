@@ -28,7 +28,7 @@ def signature(text):
 def audit():
     dictionaries = {}
     duplicates = {}; mismatches = {}; newlines = {}
-    for lang, name in [('zh-Hans', 'Chinese'), ('fr', 'French')]:
+    for lang, name in [('zh-Hans', 'Chinese'), ('fr', 'French'), ('ru', 'Russian')]:
         pairs = PAIR.findall((ROOT / f'Sources/HighballKit/L10n{name}.swift').read_text())
         counts = collections.Counter(k for k, _ in pairs)
         duplicates[lang] = [k for k, n in counts.items() if n > 1]
@@ -39,7 +39,7 @@ def audit():
     # Include the complete app and kit: runtime diagnostics and external data are intentionally
     # reported as candidates, never blindly rewritten as display text.
     for path in sorted((ROOT / 'Sources').rglob('*.swift')):
-        if path.name in {'L10n.swift', 'L10nChinese.swift', 'L10nFrench.swift'}: continue
+        if path.name in {'L10n.swift', 'L10nChinese.swift', 'L10nFrench.swift', 'L10nRussian.swift'}: continue
         text = path.read_text()
         used.update(CALL.findall(text))
         for number, line in enumerate(text.splitlines(), 1):
@@ -71,4 +71,6 @@ if __name__ == '__main__':
     print(json.dumps({k:v for k,v in report.items() if k in ['entries','localized_keys','duplicates','placeholder_mismatches','newline_mismatches']}, ensure_ascii=False, indent=2))
     for lang, missing in report['missing'].items(): print(f'{lang}: {len(missing)} missing keys (English fallback)')
     # Preserve upstream's warning-only policy for incomplete translations.
-    raise SystemExit(1 if any(report['duplicates'].values()) or report['placeholder_mismatches']['zh-Hans'] or report['newline_mismatches']['zh-Hans'] else 0)
+    invalid = any(report[check][lang] for lang in ('zh-Hans', 'ru')
+                  for check in ('placeholder_mismatches', 'newline_mismatches'))
+    raise SystemExit(1 if any(report['duplicates'].values()) or invalid else 0)

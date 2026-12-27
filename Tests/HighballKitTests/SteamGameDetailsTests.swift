@@ -74,6 +74,117 @@ final class SteamGameDetailsTests: XCTestCase {
         XCTAssertTrue(allCalls.last?.query?.contains("l=french") == true)
     }
 
+    func testRussianInterfaceSelectsRussianWithoutChangingOtherStoreLanguages() {
+        XCTAssertEqual(SteamGameDetailsStore.language(for: .ru, preferredLanguages: ["fr-CA"]), .russian)
+        XCTAssertEqual(SteamGameDetailsStore.language(for: .fr, preferredLanguages: ["fr-FR"]), .french)
+        XCTAssertEqual(SteamGameDetailsStore.language(for: .en, preferredLanguages: ["fr-CA"]), .french)
+        XCTAssertEqual(SteamGameDetailsStore.language(for: .zhHans, preferredLanguages: ["zh-CN"]), .english)
+        XCTAssertEqual(SteamGameDetailsStore.language(for: .en, preferredLanguages: ["ru-RU"]), .english)
+    }
+
+    func testCompleteRussianPageNeedsOneRequestAndMacFlagsStillUseEnglish() async throws {
+        let russian = Data(#"""
+        {"42":{"success":true,"data":{"steam_appid":42,"platforms":{"mac":false},
+          "short_description":"Об игре","about_the_game":"<p>Описание</p>","genres":[{"description":"Гонки"}]}}}
+        """#.utf8)
+        let directory = try cacheDirectory()
+        let probe = FetchProbe(data: sample, russian: russian)
+        let client = SteamAppDetailsClient(directory: directory, fetch: { try await probe.fetch($0) })
+        let page = await SteamGameDetailsStore(client: client).details(appID: 42, language: .russian)
+        XCTAssertEqual(page?.description, "Описание")
+        let pageCalls = await probe.calls
+        XCTAssertEqual(pageCalls.map(\.query), ["appids=42&l=russian"])
+        let flags = MacFlagStore(file: directory.appending(path: "mac-flags.json"))
+        let mac = await flags.refresh([42], client: client)
+        XCTAssertEqual(mac[42], true)
+        let calls = await probe.calls
+        XCTAssertEqual(calls.map(\.query), ["appids=42&l=russian", "appids=42&l=english"])
+    }
+
+    func testPartialRussianCopyOnlyFillsMissingFieldsAndCachesOriginalReplies() async throws {
+        let russian = Data(#"""
+        {"42":{"success":true,"data":{"steam_appid":42,"short_description":"Об игре",
+          "about_the_game":"<br>","genres":[{"description":"Гонки"}],"developers":["Студия"]}}}
+        """#.utf8)
+        let directory = try cacheDirectory()
+        let probe = FetchProbe(data: sample, russian: russian)
+        let store = SteamGameDetailsStore(directory: directory, fetch: { try await probe.fetch($0) })
+        let page = await store.details(appID: 42, language: .russian)
+        let english = try XCTUnwrap(SteamGameDetails.parse(sample, appID: 42))
+        XCTAssertEqual(page?.summary, "Об игре")
+        XCTAssertEqual(page?.description, english.description)
+        XCTAssertEqual(page?.genres, ["Гонки"])
+        XCTAssertEqual(page?.developers, ["Студия"])
+        XCTAssertEqual(page?.publishers, english.publishers)
+        XCTAssertEqual(page?.releaseDate, english.releaseDate)
+        XCTAssertEqual(page?.header, english.header)
+        XCTAssertEqual(page?.screenshots, english.screenshots)
+        let relaunched = SteamAppDetailsClient(directory: directory, fetch: { try await probe.fetch($0) })
+        let original = await relaunched.appDetails(appID: 42, language: .russian)
+        let fallback = await relaunched.appDetails(appID: 42)
+        XCTAssertEqual(original, russian)
+        XCTAssertEqual(fallback, sample)
+        let calls = await probe.calls
+        XCTAssertEqual(calls.count, 2)
+    }
+
+    func testBlankRussianGenresAloneUseTheEnglishCache() async throws {
+        let russian = Data(#"""
+        {"42":{"success":true,"data":{"steam_appid":42,"short_description":"Об игре",
+          "about_the_game":"Описание","genres":[{"description":" "}]}}}
+        """#.utf8)
+        let probe = FetchProbe(data: sample, russian: russian)
+        let store = SteamGameDetailsStore(directory: try cacheDirectory(), fetch: { try await probe.fetch($0) })
+        _ = await store.details(appID: 42)
+        let page = await store.details(appID: 42, language: .russian)
+        XCTAssertEqual(page?.summary, "Об игре")
+        XCTAssertEqual(page?.description, "Описание")
+        XCTAssertEqual(page?.genres, ["Action"])
+        let calls = await probe.calls
+        XCTAssertEqual(calls.count, 2)
+    }
+
+    func testMissingRussianSummaryKeepsTranslatedDetailsAndGenresEvenWithoutEnglish() async throws {
+        let russian = Data(#"""
+        {"42":{"success":true,"data":{"steam_appid":42,"about_the_game":"Описание","genres":[{"description":"Гонки"}]}}}
+        """#.utf8)
+        let unavailable = Data(#"{"42":{"success":false}}"#.utf8)
+        for fallback in [sample, unavailable] {
+            let probe = FetchProbe(data: fallback, russian: russian)
+            let store = SteamGameDetailsStore(directory: try cacheDirectory(), fetch: { try await probe.fetch($0) })
+            let page = await store.details(appID: 42, language: .russian)
+            XCTAssertEqual(page?.summary, fallback == sample ? "Explore & survive — together." : "")
+            XCTAssertEqual(page?.description, "Описание")
+            XCTAssertEqual(page?.genres, ["Гонки"])
+        }
+    }
+
+    func testUnavailableRussianPageFallsBackToEnglish() async throws {
+        let probe = FetchProbe(data: sample, russian: Data(#"{"42":{"success":false}}"#.utf8))
+        let store = SteamGameDetailsStore(directory: try cacheDirectory(), fetch: { try await probe.fetch($0) })
+        let page = await store.details(appID: 42, language: .russian)
+        XCTAssertEqual(page, SteamGameDetails.parse(sample, appID: 42))
+        let calls = await probe.calls
+        XCTAssertEqual(calls.count, 2)
+    }
+
+    func testRussianRefusalAllowsCachedEnglishButNoNewRequestsDuringBackoff() async throws {
+        for status in [403, 429] {
+            let probe = FetchProbe(data: sample)
+            let store = SteamGameDetailsStore(directory: try cacheDirectory(), fetch: { try await probe.fetch($0) })
+            let now = Date(timeIntervalSince1970: 1000)
+            let original = await store.details(appID: 42, now: now)
+            await probe.setStatus(status)
+            let expired = now.addingTimeInterval(SteamGameDetailsStore.maxAge + 1)
+            let cached = await store.details(appID: 42, language: .russian, now: expired)
+            let missing = await store.details(appID: 43, language: .russian, now: expired)
+            XCTAssertEqual(cached, original)
+            XCTAssertNil(missing)
+            let calls = await probe.calls
+            XCTAssertEqual(calls.count, 2)
+        }
+    }
+
     func testExpiredCopyRemainsAvailableWhenSteamRateLimitsAndRetryIsBackedOff() async throws {
         let directory = try cacheDirectory(), now = Date(timeIntervalSince1970: 1000)
         let probe = FetchProbe(data: sample)
@@ -234,17 +345,21 @@ final class SteamGameDetailsTests: XCTestCase {
 
 private actor FetchProbe {
     let data: Data
+    let russian: Data?
     let delay: Bool
     var status = 200
     var error: URLError.Code?
     var calls: [URL] = []
-    init(data: Data, delay: Bool = false) { self.data = data; self.delay = delay }
+    init(data: Data, russian: Data? = nil, delay: Bool = false) {
+        self.data = data; self.russian = russian; self.delay = delay
+    }
     func setStatus(_ status: Int) { self.status = status }
     func setError(_ error: URLError.Code?) { self.error = error }
     func fetch(_ url: URL) async throws -> (Data, Int) {
         calls.append(url)
         if let error { throw URLError(error) }
         if delay { try? await Task.sleep(for: .milliseconds(50)) }
+        if let russian, url.query?.contains("l=russian") == true { return (russian, status) }
         return (data, status)
     }
 }

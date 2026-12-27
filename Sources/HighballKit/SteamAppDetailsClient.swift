@@ -4,7 +4,7 @@ import Foundation
 /// Full responses are cached once per language; only explicit unavailable-page replies persist
 /// for a day. Transport errors can retry on the next open without discarding stale details.
 public actor SteamAppDetailsClient {
-    public enum Language: String, Sendable { case english, french }
+    public enum Language: String, Sendable { case english, french, russian }
     public static let shared = SteamAppDetailsClient()
     static let maxAge: TimeInterval = 7 * 24 * 3600
     static let failureAge: TimeInterval = 24 * 3600

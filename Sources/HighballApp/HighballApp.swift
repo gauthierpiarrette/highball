@@ -678,7 +678,7 @@ private extension View {
     /// An uninstall kept this game's saves, and it is installed again: offered once per install.
     @MainActor func gogPutBackSavesAsk(_ state: AppState) -> some View {
         self.alert(state.gogSavesToPutBack.map { String(format: L("Put back your saves from %@?"),
-                                                        $0.kept.date.formatted(date: .abbreviated, time: .omitted)) } ?? "",
+                                                        $0.kept.date.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, locale: L10n.locale))) } ?? "",
                // The buttons answer (Escape is Not now); the dismissal that follows must not answer
                // the next game's question, which an answer may already have raised.
                isPresented: .init(get: { state.gogSavesToPutBack != nil }, set: { _ in }),
@@ -694,7 +694,7 @@ private extension View {
     /// An uninstall kept this Epic game's saves, and it is installed again: offered once per install.
     @MainActor func epicPutBackSavesAsk(_ state: AppState) -> some View {
         self.alert(state.epicSavesToPutBack.map { String(format: L("Put back your saves from %@?"),
-                                                         $0.kept.date.formatted(date: .abbreviated, time: .omitted)) } ?? "",
+                                                         $0.kept.date.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, locale: L10n.locale))) } ?? "",
                // As GOG's: the buttons answer, the dismissal never answers the next game's question.
                isPresented: .init(get: { state.epicSavesToPutBack != nil }, set: { _ in }),
                presenting: state.epicSavesToPutBack) { _ in
@@ -845,7 +845,7 @@ private extension View {
     @MainActor func crashAlert(_ state: AppState, title: String) -> some View {
         self.alert(title, isPresented: Binding(get: { state.crashSuggestion != nil }, set: { if !$0 { state.crashSuggestion = nil } }),
                presenting: state.crashSuggestion) { s in
-            Button(s.itemID == nil ? "Use \(s.renderer.rawValue.uppercased())" : String(format: L("Use %@ for this game"), s.renderer.rawValue.uppercased())) {
+            Button(String(format: s.itemID == nil ? L("Use %@") : L("Use %@ for this game"), s.renderer.rawValue.uppercased())) {
                 if let itemID = s.itemID {
                     state.setRendererOverride(s.renderer, for: itemID)   // this game only; the environment keeps its mode
                 } else if var bottle = state.bottles.first(where: { $0.name == s.bottleName }) {
@@ -1040,17 +1040,17 @@ struct LogSheet: View {
                 if state.canSkipEpicUpdateCheck {
                     Button(L("Play without updating")) { state.skipEpicUpdateCheck(); dismiss() }
                 }
-                Button(state.busy ? "Hide" : "Close") { dismiss() }
+                Button(state.busy ? L("Hide") : L("Close")) { dismiss() }
             }
             if !state.stage.isEmpty {
-                Label(state.stage, systemImage: "clock")
+                Label(L10n.activityStage(state.stage), systemImage: "clock")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
             // Recipe-declared expectation for the current step ("takes 20–40 min, looks idle").
             // Shown while the step runs, so nobody has to guess whether it froze (#31).
             if state.busy, !state.stageHint.isEmpty {
-                Label(state.stageHint, systemImage: "hourglass")
+                Label(L(state.stageHint), systemImage: "hourglass")
                     .font(.callout)
                     .foregroundStyle(.orange)
             }

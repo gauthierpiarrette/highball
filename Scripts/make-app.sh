@@ -169,6 +169,7 @@ if [ -d "$DBDIR" ]; then mkdir -p "$APP/Contents/Resources/db-games"; cp "$DBDIR
 # ("features": ["refractivity"], "attempt to insert nil object"), so the icon leaves it out; on
 # macOS 27 this icon draws the same without it (2026-10-19).
 cp Resources/AppIcon.icns Resources/AppIcon.png "$APP/Contents/Resources/"
+cp -R Resources/ru.lproj "$APP/Contents/Resources/"
 ICONTMP=$(mktemp -d)
 if xcrun actool "$PWD/Resources/AppIcon.icon" --compile "$ICONTMP" --platform macosx --minimum-deployment-target 14.0 \
      --app-icon AppIcon --output-partial-info-plist "$ICONTMP/partial.plist" >"$ICONTMP/actool.log" 2>&1 && [ -f "$ICONTMP/Assets.car" ]; then
@@ -188,6 +189,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>Highball</string>
   <key>CFBundleIdentifier</key><string>app.highball.Highball</string>
   <key>CFBundleName</key><string>Highball</string>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleLocalizations</key>
+  <array><string>en</string><string>fr</string><string>zh-Hans</string><string>ru</string></array>
   <key>CFBundleDisplayName</key><string>Highball</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${VERSION}</string>

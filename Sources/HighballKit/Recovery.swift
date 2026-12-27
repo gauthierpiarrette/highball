@@ -106,9 +106,9 @@ public struct Recovery: Equatable, Sendable {
                             meaning: L10n.translate("Its 32-bit half is missing, which most installers need. Highball can repair it."),
                             actionTitle: L10n.translate("Repair"), action: .repairBottle)
         case let .missing(what):
-            return Recovery(headline: L10n.translate("Something Highball needs is missing."), meaning: what)
+            return Recovery(headline: L10n.translate("Something Highball needs is missing."), meaning: L10n.diagnostic(what))
         case let .invalid(what), let .failed(what):
-            return Recovery(headline: what, meaning: "")
+            return Recovery(headline: L10n.diagnostic(what), meaning: "")
         }
     }
 }
@@ -131,5 +131,45 @@ extension Recovery {
         return lines.last { line in
             !line.isEmpty && !noise.contains { line.hasPrefix($0) || line.contains($0) }
         }.map { String($0.prefix(200)) }
+    }
+}
+
+extension L10n {
+    /// Kit errors also go to the CLI and the diagnostic log. Translate only at display time,
+    /// keeping names, paths and third-party output as data, including any percent signs.
+    public static func diagnostic(_ message: String) -> String {
+        let language = currentLanguage
+        guard language == .ru else { return translate(message, language: language) }
+        if let translated = ru[message] { return translated }
+        // Epic appends the tool's actual output after the first line.
+        let repair = "Epic did not confirm that the repair completed. Try Play again to finish the repair."
+        if message.hasPrefix(repair + "\n"), let title = ru[repair] {
+            return title + message.dropFirst(repair.count)
+        }
+        for (parts, translation) in diagnosticPatterns {
+            if let values = arguments(in: message, matching: parts) {
+                return String(format: translation, arguments: values)
+            }
+        }
+        return message
+    }
+
+    // Longest first so a message with a tracking link wins over the short variant.
+    private static let diagnosticPatterns = ruDiagnostics.sorted { $0.key.count > $1.key.count }
+        .map { ($0.key.components(separatedBy: "%@"), $0.value) }
+
+    private static func arguments(in message: String, matching parts: [String]) -> [String]? {
+        guard let start = parts.first, let end = parts.last, message.hasPrefix(start) else { return nil }
+        var rest = message.dropFirst(start.count)
+        guard rest.hasSuffix(end) else { return nil }
+        rest = rest.dropLast(end.count)
+        var values: [String] = []
+        for separator in parts.dropFirst().dropLast() {
+            guard let match = rest.range(of: separator, options: .literal) else { return nil }
+            values.append(String(rest[..<match.lowerBound]))
+            rest = rest[match.upperBound...]
+        }
+        values.append(String(rest))
+        return values
     }
 }

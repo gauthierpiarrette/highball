@@ -5,6 +5,19 @@ import HighballKit
 /// for the whole app target.
 typealias LibraryItem = HighballKit.LibraryItem
 
+extension LibrarySource {
+    /// Use the same name on the game page and in VoiceOver, never the stored "pin" identifier.
+    var displayName: String {
+        switch self {
+        case .steam: "Steam"
+        case .epic: "Epic Games"
+        case .gog: "GOG"
+        case .battlenet: "Battle.net"
+        case .pin: L("Windows program")
+        }
+    }
+}
+
 // One Library (Phase 2): the app's primary surface. One uniform cover grid across all
 // bottles and sources — store is a corner badge and a filter chip, never a section; the
 // bottle is a per-game property on the detail page, never the navigation.
@@ -227,7 +240,23 @@ struct LibraryView: View {
     }
 
     private var filterBar: some View {
-        HStack(spacing: 8) {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                sourceFilters
+                Divider().frame(height: 16)
+                statusFilters
+                Spacer()
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) { sourceFilters }
+                HStack(spacing: 8) { statusFilters }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var sourceFilters: some View {
+        Group {
             FilterChip(label: L("All"), on: sourceFilter == nil) { sourceFilter = nil }
             FilterChip(label: "Steam", on: sourceFilter == .steam) { sourceFilter = .steam }
             // Steam's own sub-filter, with more than one Steam account on this Mac: whose games.
@@ -239,7 +268,11 @@ struct LibraryView: View {
                 FilterChip(label: "Battle.net", on: sourceFilter == .battlenet) { sourceFilter = .battlenet }
             }
             FilterChip(label: L("Programs"), on: sourceFilter == .pin) { sourceFilter = .pin }
-            Divider().frame(height: 16)
+        }
+    }
+
+    private var statusFilters: some View {
+        Group {
             FilterChip(label: L("Installed"), on: installedOnly) { installedOnly.toggle() }
             FilterChip(label: L("Verified"), on: verifiedOnly) { verifiedOnly.toggle() }
             FilterChip(label: "Mac", symbol: "apple.logo", on: macOnly) { macOnly.toggle() }
@@ -249,7 +282,6 @@ struct LibraryView: View {
                 FilterChip(label: L("Hidden"), on: showingHidden) { showingHidden.toggle() }
                     .help(L("Shows the games you hid. Show in library on a game's menu brings it back."))
             }
-            Spacer()
         }
     }
 
@@ -585,7 +617,7 @@ struct LibraryTile: View {
         .contextMenu {
             LibraryItemMenu(item: item, playable: playable)
         }
-        .accessibilityLabel("\(item.title), \(item.source.rawValue)\(installationLabel)")
+        .accessibilityLabel("\(item.title), \(item.source.displayName)\(installationLabel)")
     }
 
     private var installationLabel: String {
