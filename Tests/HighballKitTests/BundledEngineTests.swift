@@ -315,7 +315,7 @@ final class BundledEngineTests: XCTestCase {
         XCTAssertFalse(EngineManifest.satisfies(current: r35, wanted: try one("x64-crossover26.3-r18")), "r35 lacks D3DMetal 4")
     }
 
-    /// r36 and r37 are r34 and r35 with one rebuilt Wine, the newer x87 helper and one more MoltenVK patch. The Wine adds
+    /// r36 and r37 are r34 and r35 with one rebuilt Wine, the newer x87 helper and two more MoltenVK patches. The Wine adds
     /// patches 0032 to 0035, 0037, 0043 to 0047 and 0055 to 0058: 0044 (AES-ECB decryption divided by zero, Astroneer,
     /// highball#912), 0045 (HB_MF_SYSMEM_VIDEO=1, Drunken Goddess Reflux, highball#903), 0046 (a TCP socket's port read
     /// again under a content filter, highball#953), 0047 (no wineserver assert when TCP sockets change state during a
@@ -323,8 +323,8 @@ final class BundledEngineTests: XCTestCase {
     /// outputs, highball#268), 0057 (F2 and F3 on a rotate or shift under Rosetta, highball-db#1480) and 0058
     /// (HB_VK_VENDOR_ID and its companions, highball#666). The helper is athei's x87sidecar at 052944f with x87sidecar
     /// patch 0003, which Age of Empires IV's 0032 and 0043 need. The MoltenVK adds idtech-features (HB_MVK_IDTECH_FEATURES=1,
-    /// highball#985) to r34's and r35's patches. Nothing else differs, not even the Steam browser defaults or the
-    /// Direct3D 9 rule, so only those three download.
+    /// highball#985) and fragment-inputs (HB_MVK_LENIENT_INTERFACES=1, highball#882) to r34's and r35's patches. Nothing
+    /// else differs, not even the Steam browser defaults or the Direct3D 9 rule, so only those three download.
     func testR36AndR37AreR34AndR35WithTheNewWineX87HelperAndMoltenVK() throws {
         let all = try manifests()
         func one(_ id: String) throws -> EngineManifest { try XCTUnwrap(all.first { $0.id == id }, "\(id) missing") }
@@ -338,12 +338,12 @@ final class BundledEngineTests: XCTestCase {
             XCTAssertEqual(wine.url.absoluteString,
                            "https://github.com/gauthierpiarrette/highball-engine/releases/download/engine-wine-11.0-20261225T230017Z-main-0055-0058/engine-wine-11.0-20261225T230017Z-main-0055-0058.tar.gz")
             let mvk = try XCTUnwrap(n.components["moltenvk"])
-            XCTAssertNotEqual(mvk.sha256, o.components["moltenvk"]?.sha256, "\(new) carries the MoltenVK with idtech-features")
-            XCTAssertEqual(mvk.sha256, "07e2d3be1cb13697eb88801b7db007b37f878d9c2bf723d982bddcc9dd690cc9")
-            XCTAssertEqual(mvk.size, 1_736_932)
+            XCTAssertNotEqual(mvk.sha256, o.components["moltenvk"]?.sha256, "\(new) carries the MoltenVK with idtech-features and fragment-inputs")
+            XCTAssertEqual(mvk.sha256, "169f4b1f1d03578aba2ca9bd60b0158b060a32314a7cb18504e545984f61c183")
+            XCTAssertEqual(mvk.size, 1_738_427)
             XCTAssertEqual(mvk.url.absoluteString,
-                           "https://github.com/gauthierpiarrette/highball/releases/download/engine-components/moltenvk-1.4.2-shadow-import-1-linear-fallback-1-shadow-readback-1-device-memory-cap-1-cache-drawid-present-1-lenient-interfaces-1-idtech-features-1-x86_64.tar.gz")
-            XCTAssertEqual(mvk.version, (o.components["moltenvk"]?.version ?? "") + "+idtech-features-1", "the base's patches plus one")
+                           "https://github.com/gauthierpiarrette/highball/releases/download/engine-components/moltenvk-1.4.2-shadow-import-1-linear-fallback-1-shadow-readback-1-device-memory-cap-1-cache-drawid-present-1-lenient-interfaces-1-idtech-features-1-fragment-inputs-1-x86_64.tar.gz")
+            XCTAssertEqual(mvk.version, (o.components["moltenvk"]?.version ?? "") + "+idtech-features-1+fragment-inputs-1", "the base's patches plus two")
             let x87 = try XCTUnwrap(n.components["x87sidecar"])
             XCTAssertEqual(x87.sha256, "14fcf1baa0f8b74dc816cc74c3412250cf9c87d9381c3920a54a93d761020588", "\(new) carries the 052944f helper with patch 0003")
             XCTAssertEqual(x87.size, 195_040)
