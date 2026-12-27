@@ -2,7 +2,7 @@ import Foundation
 
 /// One localization layer for the app and its presentation helpers.
 public enum L10n {
-    public enum Language: String, Sendable { case en, fr, zhHans = "zh-Hans" }
+    public enum Language: String, Sendable { case en, fr, ru, zhHans = "zh-Hans" }
 
     /// Respect preference order. Unsupported languages fall back to English.
     public static func language(override: String?, preferredLanguages: [String]) -> Language {
@@ -11,6 +11,7 @@ public enum L10n {
             guard let first = parts.first else { return nil }
             if first == "en" { return .en }
             if first == "fr" { return .fr }
+            if first == "ru" { return .ru }
             if first == "zh" {
                 if parts.contains("hant") { return nil }
                 if parts.contains("hans") { return .zhHans }
@@ -28,10 +29,16 @@ public enum L10n {
                  preferredLanguages: Locale.preferredLanguages)
     }
 
+    /// Format dates and sizes in Russian even when the app language is overridden.
+    public static var locale: Locale {
+        currentLanguage == .ru ? Locale(identifier: "ru") : .current
+    }
+
     public static func translate(_ english: String, language: Language = currentLanguage) -> String {
         switch language {
         case .en: return english
         case .fr: return fr[english] ?? english
+        case .ru: return ru[english] ?? ruDiagnostics[english] ?? english
         case .zhHans: return zhHans[english] ?? english
         }
     }

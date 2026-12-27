@@ -40,11 +40,11 @@ public enum ActivityText {
                 parts.append(L10n.format("%@ of %@ MB", String(describing: megabytes(received)), String(describing: megabytes(total))))
             }
         } else if received < 1_048_576 {
-            parts.append("\(received / 1024) KB")
+            parts.append(L10n.format("%@ KB", String(describing: received / 1024)))
         } else if received >= 1 << 30 {
-            parts.append("\(gigabytes(received)) GB")
+            parts.append(L10n.format("%@ GB", String(describing: gigabytes(received))))
         } else {
-            parts.append("\(megabytes(received)) MB")
+            parts.append(L10n.format("%@ MB", String(describing: megabytes(received))))
         }
         if let rate, rate > 0 { parts.append(Self.rateText(rate)) }
         return parts.joined(separator: " · ")
@@ -76,7 +76,7 @@ public enum ActivityText {
     }
 
     static func gigabytes(_ bytes: Int64) -> String {
-        String(format: "%.1f", Double(bytes) / 1_073_741_824)
+        String(format: "%.1f", locale: L10n.currentLanguage == .ru ? L10n.locale : nil, Double(bytes) / 1_073_741_824)
     }
 
     static func megabytes(_ bytes: Int64) -> String {
@@ -84,7 +84,10 @@ public enum ActivityText {
     }
 
     static func rateText(_ bytesPerSecond: Double) -> String {
-        if bytesPerSecond >= 1_048_576 { return String(format: "%.1f MB/s", bytesPerSecond / 1_048_576) }
-        return String(format: "%.0f KB/s", bytesPerSecond / 1024)
+        if bytesPerSecond >= 1_048_576 {
+            return String(format: L10n.translate("%.1f MB/s"), locale: L10n.currentLanguage == .ru ? L10n.locale : nil,
+                          bytesPerSecond / 1_048_576)
+        }
+        return String(format: L10n.translate("%.0f KB/s"), bytesPerSecond / 1024)
     }
 }

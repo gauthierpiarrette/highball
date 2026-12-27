@@ -130,7 +130,7 @@ struct EnvironmentsPane: View {
                                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(damaged.name).font(.headline)
-                                    Text(damaged.reason).font(.caption).foregroundStyle(.secondary)
+                                    Text(L(damaged.reason)).font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
                                 Button(L("Delete…"), role: .destructive) { pendingDelete = damaged.name }.controlSize(.small)
@@ -143,8 +143,10 @@ struct EnvironmentsPane: View {
                 .frame(maxHeight: 170)
                 if let bottle = selected { details(bottle) }
                 Spacer(minLength: 0)
+                // Keep the location and per-environment actions on separate lines so longer
+                // translations and a custom home path do not truncate the buttons.
                 HStack(spacing: 10) {
-                    Button(L("New environment…")) { showCreate = true }.disabled(state.busy)
+                    Button(L("New environment…")) { showCreate = true }.disabled(state.busy).fixedSize()
                     Spacer()
                     // Where it all lives (#24, #68): games are big and internal disks are small.
                     Text(String(format: L("Kept in %@"), state.paths.home.path)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
@@ -154,14 +156,17 @@ struct EnvironmentsPane: View {
                         Button(L("Default")) { state.useDefaultHome() }.controlSize(.small).disabled(state.busy)
                             .help(L("Back to ~/Library/Application Support/Highball, with the data"))
                     }
-                    if let b = selected {
-                        Button(L("Repair")) { state.repairBottle(b) }.disabled(state.busy)
-                        Button(L("Settings…")) { navigationPath.append(EnvironmentSettingsDestination(name: b.name)) }.help(L("Graphics, compatibility, engine, DLL overrides, environment variables and dependencies for this environment."))
-                        Button(L("Full page…")) { navigationPath.append(EnvironmentProgramsDestination(name: b.name)) }
+                }
+                if let b = selected {
+                    HStack(spacing: 10) {
+                        Button(L("Repair")) { state.repairBottle(b) }.disabled(state.busy).fixedSize()
+                        Button(L("Settings…")) { navigationPath.append(EnvironmentSettingsDestination(name: b.name)) }.fixedSize().help(L("Graphics, compatibility, engine, DLL overrides, environment variables and dependencies for this environment."))
+                        Button(L("Full page…")) { navigationPath.append(EnvironmentProgramsDestination(name: b.name)) }.fixedSize()
+                        Spacer(minLength: 0)
+                        Text(L("Repair re-runs the Windows first boot. Games and Steam stay where they are."))
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    Spacer()
-                    Text(L("Repair re-runs the Windows first boot. Games and Steam stay where they are."))
-                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
             .padding(20)

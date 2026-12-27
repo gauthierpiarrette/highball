@@ -40,7 +40,7 @@ final class L10nTests: EnglishCopyTestCase {
     }
 
     func testAllLanguagesAndFallbackPreserveUnknownContent() {
-        for language in [L10n.Language.en, .fr, .zhHans] {
+        for language in [L10n.Language.en, .fr, .ru, .zhHans] {
             let unknown = "New upstream text: 100% /tmp/game.exe\nWine DXVK DXMT D3DMetal"
             XCTAssertEqual(L10n.translate(unknown, language: language), unknown)
         }
@@ -55,6 +55,102 @@ final class L10nTests: EnglishCopyTestCase {
         use("fr")
         XCTAssertEqual(L10n.currentLanguage, .fr)
         XCTAssertEqual(L10n.translate("Cancel"), "Annuler")
+    }
+
+    func testRussianOverrideAndPreferredLanguages() {
+        for tag in ["ru", "ru-RU", "ru_KZ", "RU-by"] {
+            XCTAssertEqual(L10n.language(override: tag, preferredLanguages: ["fr"]), .ru)
+            XCTAssertEqual(L10n.language(override: nil, preferredLanguages: ["de", tag, "en"]), .ru)
+        }
+        XCTAssertEqual(L10n.language(override: "en", preferredLanguages: ["ru"]), .en)
+        XCTAssertEqual(L10n.language(override: nil, preferredLanguages: ["fr", "ru"]), .fr)
+        XCTAssertEqual(L10n.language(override: "unknown", preferredLanguages: ["rus", "en"]), .en)
+        use("ru-RU")
+        XCTAssertEqual(L10n.currentLanguage, .ru)
+        XCTAssertEqual(L10n.translate("Get started"), "Начать")
+        XCTAssertEqual(L10n.translate("Play"), "Играть")
+        XCTAssertEqual(L10n.translate("Play without updating"), "Играть без обновления")
+        use("en")
+        XCTAssertEqual(L10n.translate("Play"), "Play")
+    }
+
+    func testRussianFormattingPreservesGameNamesPathsAndNewlines() {
+        use("ru")
+        let title = "Highball 100% %@ /tmp/Игра.exe"
+        XCTAssertEqual(L10n.format("Starting %@", title), "Запуск " + title)
+        XCTAssertEqual(String(format: L10n.translate("%@%% of players"), "12"), "12% игроков")
+        XCTAssertEqual(String(format: L10n.translate("Setting up %@: %@ (%d of %d)"), title, "VC++", 2, 3),
+                       "Настройка " + title + " — VC++ (2 из 3)")
+        let prompt = L10n.format("Installed version: %@\nAvailable version: %@\n\nUpdate now or play the installed version.", "1.1", "1.2")
+        XCTAssertTrue(prompt.hasPrefix("Установленная версия: 1.1\nДоступная версия: 1.2\n\n"))
+        let path = URL(fileURLWithPath: "/tmp/Игра 100%.")
+        XCTAssertTrue(HighballPaths.windowsPathProblem(path, language: .ru)?.contains("«Игра 100%.»") == true)
+        XCTAssertTrue(HighballPaths.windowsPathProblem(path)?.hasPrefix("Wine can't use") == true)
+    }
+
+    func testRussianContainersUseOneTermAcrossSettingsAndLegacyLabels() {
+        use("ru")
+        for key in ["Environments", "Bottles"] {
+            XCTAssertEqual(L10n.translate(key), "Контейнеры")
+        }
+        XCTAssertEqual(L10n.translate("Environment"), "Контейнер")
+        XCTAssertEqual(L10n.translate("New environment…"), "Новый контейнер…")
+        XCTAssertEqual(L10n.translate("New Bottle"), "Новый контейнер")
+        XCTAssertEqual(L10n.translate("Environment settings…"), "Настройки контейнера…")
+    }
+
+    func testRussianDiagnosticsKeepRawDetailsAndSubstitutions() {
+        use("ru")
+        let name = "Моя игра 100% %@"
+        let message = "bottle '\(name)' already exists"
+        let error = HighballError.invalid(message)
+        XCTAssertEqual(Recovery.describe(error).headline, "Контейнер «\(name)» уже существует.")
+        XCTAssertEqual(error.description, "invalid: " + message)
+        let missing = Recovery.describe(HighballError.missing("winetricks in engine ID-42"))
+        XCTAssertEqual(missing.meaning, "winetricks в движке ID-42")
+        let epic = "Epic did not confirm that the repair completed. Try Play again to finish the repair."
+        let details = "\n[log] 20% \n/tool/path"
+        let title = Recovery.describe(HighballError.failed(epic + details)).headline
+        XCTAssertTrue(title.hasPrefix("Epic не подтвердил"))
+        XCTAssertTrue(title.hasSuffix(details))
+        XCTAssertEqual(L10n.diagnostic("Play" + details), "Play" + details)
+        let version = "The \(name) engine needs macOS 27.0 or later, and this Mac runs macOS 26.5."
+        XCTAssertEqual(L10n.diagnostic(version), "Для движка \(name) требуется macOS 27.0 или новее. На этом Mac установлена macOS 26.5.")
+        XCTAssertEqual(L10n.diagnostic("Third party: " + message), "Third party: " + message)
+        XCTAssertEqual(L10n.diagnostic("A program is still running in " + name), "A program is still running in " + name)
+        use("en")
+        XCTAssertEqual(Recovery.describe(error).headline, message)
+        XCTAssertEqual(L10n.diagnostic(version), version)
+    }
+
+    func testRussianDayForms() {
+        use("ru")
+        let start = Date(timeIntervalSince1970: 0)
+        for (days, expected) in [(2, "2 дня назад"), (5, "5 дней назад"), (11, "11 дней назад"),
+                                 (21, "21 день назад"), (22, "22 дня назад"), (25, "25 дней назад")] {
+            let today = start.addingTimeInterval(Double(days) * 86_400)
+            XCTAssertEqual(GamePageCopy.freshness("1970-01-01", today: today), expected)
+        }
+    }
+
+    func testRussianDisplayDoesNotChangeProgressParsingOrRecovery() {
+        use("ru")
+        let stage = "Step 2 of 3 — Game %@.exe"
+        XCTAssertEqual(L10n.activityStage(stage), "Шаг 2 из 3 — Game %@.exe")
+        XCTAssertEqual(ActivityText.steps(in: stage)?.done, 2)
+        XCTAssertEqual(ActivityText.transfer(received: 2 << 20, total: 4 << 20, rate: nil), "2 из 4 МБ")
+        XCTAssertEqual(ActivityText.transfer(received: 512 * 1024, total: nil, rate: nil), "512 КБ")
+        XCTAssertEqual(ActivityText.transfer(received: 1 << 30, total: 2 << 30, rate: 1.5 * 1_048_576),
+                       "1,0 из 2,0 ГБ · 1,5 МБ/с")
+        let error = Recovery.describe(HighballError.engineDamaged(engine: "ID-42", files: ["ntdll.dll"]))
+        XCTAssertEqual(error.action, .reinstallEngine("ID-42"))
+        XCTAssertTrue(error.meaning.contains("ntdll.dll"))
+        XCTAssertTrue(error.meaning.contains("ID-42"))
+        let route = Uninstall.Route.epic(appName: "Game")
+        let prompt = Uninstall.confirmation(route: route, sizeOnDisk: 0, language: .ru)
+        XCTAssertTrue(prompt.contains(L10n.translate("Keep save data")))
+        XCTAssertTrue(prompt.contains(L10n.translate("Delete save data too")))
+        XCTAssertTrue(Uninstall.confirmation(route: route, sizeOnDisk: 0).hasPrefix("The Epic tools"))
     }
 
     func testChineseDynamicValuesAndPositionalFormatting() {

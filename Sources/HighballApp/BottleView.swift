@@ -107,7 +107,7 @@ struct BottleView: View {
                 } else {
                     // Silently ignoring a drop reads as "nothing happened" (Reddit report) — say why.
                     Task { @MainActor in
-                        state.errorMessage = String(format: L("'%@' isn't a Windows program. You can drop .exe, .msi or .bat files here."), url.lastPathComponent)
+                        state.fail(HighballError.failed(String(format: L("'%@' isn't a Windows program. You can drop .exe, .msi or .bat files here."), url.lastPathComponent)))
                     }
                 }
             }
@@ -406,7 +406,7 @@ struct EnvironmentSettingsPage: View {
                         Text(L("Lets games that support DLSS use the MetalFX translation in DXMT or D3DMetal. Turn DLSS on in the game's own graphics settings too. Stop and relaunch the environment after changing this."))
                             .font(.caption).foregroundStyle(.secondary)
                         if !d3dmetalAvailable, currentRenderer == .d3dmetal, let engine, let why = Renderer.d3dmetal.unavailableReason(in: engine) {
-                            Text(String(format: L("Programs here start with %@ until this is resolved: %@"), GamePageCopy.plainName(Renderer.fallback(for: .d3dmetal, in: engine)), why))
+                            Text(String(format: L("Programs here start with %@ until this is resolved: %@"), GamePageCopy.plainName(Renderer.fallback(for: .d3dmetal, in: engine)), L10n.diagnostic(why)))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         if !d3dmetalAvailable && d3dmetalPossible {
@@ -502,9 +502,9 @@ struct EnvironmentSettingsPage: View {
                     Section(L("Display")) {
                         Picker(L("Frame rate cap"), selection: binding(\.fpsCap)) {
                             Text(L("Uncapped")).tag(0)
-                            Text("30 fps").tag(30)
-                            Text("60 fps").tag(60)
-                            Text("120 fps").tag(120)
+                            ForEach([30, 60, 120], id: \.self) { fps in
+                                Text(String(format: L("%d fps"), fps)).tag(fps)
+                            }
                         }
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {

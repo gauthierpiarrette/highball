@@ -19,6 +19,22 @@ public struct SteamGameDetails: Codable, Sendable, Equatable {
 
     public var storeURL: URL { URL(string: "https://store.steampowered.com/app/\(appID)/")! }
 
+    fileprivate var hasCompleteCopy: Bool {
+        !summary.isEmpty && !description.isEmpty && genres.contains { !$0.isEmpty }
+    }
+
+    fileprivate func fillingMissingCopy(from english: Self) -> Self {
+        Self(appID: appID,
+             summary: summary.isEmpty ? english.summary : summary,
+             description: description.isEmpty ? english.description : description,
+             header: header ?? english.header,
+             screenshots: screenshots.isEmpty ? english.screenshots : screenshots,
+             developers: developers.allSatisfy(\.isEmpty) ? english.developers : developers,
+             publishers: publishers.allSatisfy(\.isEmpty) ? english.publishers : publishers,
+             genres: genres.allSatisfy(\.isEmpty) ? english.genres : genres,
+             releaseDate: releaseDate ?? english.releaseDate)
+    }
+
     /// Delisted games, malformed replies and replies for another app are unavailable, not empty games.
     static func parse(_ data: Data, appID: Int) -> Self? {
         guard let response = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -88,8 +104,19 @@ public struct SteamGameDetailsStore: Sendable {
         client = SteamAppDetailsClient(directory: directory, fetch: fetch)
     }
 
+    /// Keep the existing system-language rule for pages outside the Russian interface.
+    public static func language(for interfaceLanguage: L10n.Language, preferredLanguages: [String]) -> Language {
+        if interfaceLanguage == .ru { return .russian }
+        return preferredLanguages.first?.hasPrefix("fr") == true ? .french : .english
+    }
+
     public func details(appID: Int, language: Language = .english, now: Date = Date()) async -> SteamGameDetails? {
-        guard let data = await client.appDetails(appID: appID, language: language, now: now) else { return nil }
-        return SteamGameDetails.parse(data, appID: appID)
+        let data = await client.appDetails(appID: appID, language: language, now: now)
+        let page = data.flatMap { SteamGameDetails.parse($0, appID: appID) }
+        // Merge only for display. The client keeps each original reply and shares its rate limit with Mac detection.
+        guard language == .russian, page?.hasCompleteCopy != true, !Task.isCancelled,
+              let fallback = await client.appDetails(appID: appID, language: .english, now: now),
+              let english = SteamGameDetails.parse(fallback, appID: appID) else { return page }
+        return page?.fillingMissingCopy(from: english) ?? english
     }
 }

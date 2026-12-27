@@ -2,7 +2,7 @@
 <h1 align="center">Highball</h1>
 <p align="center"><b>在 Apple 芯片的 Mac 上运行 Windows 游戏。免费、开源，不绑定任何一个 Wine 版本。</b></p>
 
-<p align="center"><a href="README.md">English</a> · 简体中文</p>
+<p align="center"><a href="README.md">English</a> · 简体中文 · <a href="README.ru.md">Русский</a></p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="许可证：GPL-3.0"></a>

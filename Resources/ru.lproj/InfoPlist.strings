@@ -1,0 +1,5 @@
+"NSLocalNetworkUsageDescription" = "Steam и некоторые игры ищут других игроков и устройства в вашей локальной сети. При первом обращении macOS запрашивает разрешение.";
+"NSMicrophoneUsageDescription" = "Играм и приложениям Windows в контейнере Highball нужен микрофон для голосового чата и записи звука. При первом обращении macOS запрашивает разрешение.";
+"NSHumanReadableCopyright" = "GPL-3.0 — без платного тарифа, навсегда.";
+"Windows program" = "Программа Windows";
+"Windows installer or batch file" = "Установщик Windows или командный файл";

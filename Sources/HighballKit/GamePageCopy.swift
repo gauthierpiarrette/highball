@@ -227,6 +227,12 @@ public enum GamePageCopy {
         switch days {
         case ..<1: return L10n.translate("today")
         case 1: return L10n.translate("yesterday")
+        case 2...60 where L10n.currentLanguage == .ru:
+            // Foundation supplies the Russian plural forms (день, дня, дней).
+            let relative = RelativeDateTimeFormatter()
+            relative.locale = L10n.locale
+            relative.dateTimeStyle = .numeric
+            return relative.localizedString(from: DateComponents(day: -days))
         case 2...60: return L10n.format("%@ days ago", String(describing: days))
         default: return L10n.format("on %@", String(describing: ymd))
         }

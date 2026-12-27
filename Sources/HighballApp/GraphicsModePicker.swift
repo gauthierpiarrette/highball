@@ -42,6 +42,7 @@ struct GraphicsModePicker: View {
             }
             Text(GamePageCopy.environmentModeCaption(live.settings.renderer, explicit: live.settings.rendererExplicit))
                 .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

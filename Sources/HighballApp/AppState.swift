@@ -1234,7 +1234,10 @@ final class AppState {
         panel.message = L("Highball will keep its engines and environments in this folder. Pick a drive with room to spare: Highball checks the folder before moving anything, and says so if the drive cannot hold an environment.")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let folder = URL(fileURLWithPath: url.path, isDirectory: true)
-        if let why = HighballPaths.locationProblem(folder) { errorMessage = why; return }
+        if let why = HighballPaths.locationProblem(folder, language: L10n.currentLanguage) {
+            fail(HighballError.failed(L(why)))
+            return
+        }
         if folder.standardizedFileURL == paths.home.standardizedFileURL { return }
         pendingHome = folder
     }
@@ -1601,10 +1604,12 @@ final class AppState {
     /// The source engine is resolved strictly: when its directory is gone, nothing is known
     /// about the Wine that built the prefix, so the prefix is refreshed.
     private func performMove(_ stale: Bottle, to target: InstalledEngine) async throws {
-        guard var bottle = try? bottleStore.get(stale.name) else { throw HighballError.invalid("bottle '\(stale.name)' no longer exists") }
+        guard var bottle = try? bottleStore.get(stale.name) else {
+            throw HighballError.invalid(String(format: L("bottle '%@' no longer exists"), stale.name))
+        }
         guard bottle.settings.engineID != target.id else { return }
         guard bottle.settings.engineID == stale.settings.engineID else {
-            throw HighballError.invalid("the engine for '\(bottle.name)' changed during the switch")
+            throw HighballError.invalid(String(format: L("the engine for '%@' changed during the switch"), bottle.name))
         }
         let sourceID = bottle.settings.engineID
         engineSwitchStep = .stopPrograms
@@ -1627,7 +1632,7 @@ final class AppState {
         try Task.checkCancellation()
         var latest = try bottleStore.get(bottle.name)
         guard latest.settings.engineID == sourceID else {
-            throw HighballError.invalid("the engine for '\(bottle.name)' changed during the switch")
+            throw HighballError.invalid(String(format: L("the engine for '%@' changed during the switch"), bottle.name))
         }
         latest.settings.engineID = target.id
         if !latest.supportsDLSS(engine: target) { latest.settings.dlssEnabled = false }
@@ -1816,7 +1821,7 @@ final class AppState {
             }
             if bottles.isEmpty, let engine = defaultEngine {
                 await MainActor.run { self.stage = L("Preparing your Windows environment"); self.busyExpected = L("about 90 seconds") }
-                _ = try await bottleStore.create(name: Self.defaultEnvironmentName, engine: engine)
+                _ = try await bottleStore.create(name: Self.defaultEnvironmentName, engine: engine, language: L10n.currentLanguage)
                 await MainActor.run { self.appendLog("environment ready"); self.funnel(.environmentCreated); self.selectedBottle = Self.defaultEnvironmentName }
             }
         }
@@ -1875,7 +1880,7 @@ final class AppState {
         guard !busy else { return }   // already preparing; the strip shows it
         runBusy(L("Preparing your Windows environment"), expected: L("about 90 seconds"),
                 done: DoneState(title: L("Highball is ready"), ctaTitle: nil, cta: nil)) { [self] in
-            _ = try await bottleStore.create(name: Self.defaultEnvironmentName, engine: engine)
+            _ = try await bottleStore.create(name: Self.defaultEnvironmentName, engine: engine, language: L10n.currentLanguage)
             await MainActor.run { self.selectedBottle = Self.defaultEnvironmentName }
         }
     }
@@ -2137,7 +2142,7 @@ final class AppState {
                 }
                 await MainActor.run { self.appendLog("engine \(engine.id) installed"); self.refresh() }
             }
-            let bottle = try await bottleStore.create(name: name, engine: engine)
+            let bottle = try await bottleStore.create(name: name, engine: engine, language: L10n.currentLanguage)
             await MainActor.run { self.appendLog("bottle '\(name)' created on \(engine.id)"); self.refresh() }
             var runner = RecipeRunner(paths: paths, engine: engine, bottle: bottle)
             var notes: [String] = []
@@ -2350,7 +2355,7 @@ final class AppState {
                 fresh = installed
             }
             let engine = fresh ?? chosen ?? fallback
-            let bottle = try await bottleStore.create(name: name, engine: engine)
+            let bottle = try await bottleStore.create(name: name, engine: engine, language: L10n.currentLanguage)
             await MainActor.run { self.appendLog("bottle created") }
             if let recipeID, let recipe = Self.recipe(recipeID) {
                 var runner = RecipeRunner(paths: paths, engine: engine, bottle: bottle)
@@ -3107,9 +3112,10 @@ final class AppState {
         guard let waiting = waits.first(where: { !steamWaitsReported.contains(key($0)) }) else { return }
         steamWaitsReported.insert(key(waiting))
         let name = SteamLibrary.games(in: bottle).first { $0.appid == waiting.appID }?.name
-        let message = SteamGameAction.message(for: waiting, name: name)
-        appendLog(message)
-        stage = message
+        appendLog(SteamGameAction.message(for: waiting, name: name))
+        // Keep the diagnostic in English and the game's own name out of the translation key.
+        let template = SteamGameAction.message(for: waiting, name: "%@")
+        stage = String(format: L(template), name ?? L("this game"))
         showSteam(in: bottle)
     }
 
@@ -3636,12 +3642,8 @@ final class AppState {
                 if self.selectedBottle == name { self.selectedBottle = nil }
                 guard let first = leftovers.first else { return }
                 self.errorIsPartialSuccess = true
-                self.errorMessage = """
-                    '\(name)' is deleted and the name is free again. Some of its files are still \
-                    on disk because macOS refused to remove them, starting at \(first.path) \
-                    (\(first.reason)). Highball keeps them in .trash inside its data folder and \
-                    tries again each time it starts.
-                    """
+                self.errorMessage = String(format: L("'%@' is deleted and the name is free again. Some of its files are still on disk because macOS refused to remove them, starting at %@ (%@). Highball keeps them in .trash inside its data folder and tries again each time it starts."),
+                                           name, first.path, first.reason)
             }
         }
     }

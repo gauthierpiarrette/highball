@@ -34,7 +34,7 @@ enum LibraryColumn: String, CaseIterable {
     /// How this column's sort reads in the Sort by menu, ascending and descending.
     func sortName(ascending: Bool) -> String {
         switch self {
-        case .title, .store, .environment, .verified: ascending ? "A–Z" : "Z–A"
+        case .title, .store, .environment, .verified: ascending ? L("A–Z") : L("Z–A")
         case .installed: ascending ? L("not installed first") : L("installed first")
         case .lastPlayed: ascending ? L("oldest") : L("newest")
         case .size: ascending ? L("smallest") : L("largest")
@@ -44,16 +44,19 @@ enum LibraryColumn: String, CaseIterable {
     /// Fixed widths, so each heading sits over its cells. The default columns fit the window's minimum
     /// width: 820 points less the library's 56 points of padding is 764, and the default table takes
     /// 220 + 74 + 96 + 96 + 84 = 570 for its cells, 5 gaps of 12 (one after each cell), the 28-point Play slot
-    /// and 24 of padding: 682.
+    /// and 24 of padding: 682. The Russian labels need wider status and date cells. Keep the
+    /// default row at 758 points by taking a little width from the title.
+    private static let wideLabels = L10n.currentLanguage == .ru
+
     var width: CGFloat {
         switch self {
-        case .title: 220
+        case .title: Self.wideLabels ? 184 : 220
         case .store: 74
         case .environment: 120
-        case .installed: 96
-        case .lastPlayed: 96
-        case .size: 84
-        case .verified: 84
+        case .installed: Self.wideLabels ? 140 : 96
+        case .lastPlayed: Self.wideLabels ? 124 : 96
+        case .size: Self.wideLabels ? 112 : 84
+        case .verified: Self.wideLabels ? 124 : 84
         }
     }
 
@@ -448,12 +451,12 @@ struct LibraryListRow: View {
             Text(installedText).lineLimit(1).foregroundStyle(.secondary)
         case .lastPlayed:
             if let lastPlayed = item.lastPlayed {
-                Text(lastPlayed, style: .relative).lineLimit(1).foregroundStyle(.secondary)
+                Text(lastPlayed, style: .relative).environment(\.locale, L10n.locale).lineLimit(1).foregroundStyle(.secondary)
             } else {
                 Text(L("Never")).foregroundStyle(.tertiary)
             }
         case .size:
-            Text(sizes.size(for: item).map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "—")
+            Text(sizes.size(for: item).map { $0.formatted(.byteCount(style: .file).locale(L10n.locale)) } ?? "—")
                 .lineLimit(1).foregroundStyle(.secondary)
         case .verified:
             Text(verdict?.0 ?? "—").lineLimit(1).foregroundStyle(verdict?.1 ?? Color.secondary)
