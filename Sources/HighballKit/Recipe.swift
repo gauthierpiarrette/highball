@@ -641,6 +641,8 @@ public struct RecipeRunner: Sendable {
             default: return false
             }
         } ? SteamLibrary.games(in: bottle) : []
+        // Applying it again finds what the recipe left bottle-wide before scoping existed, as Play does.
+        _ = Recipe.scopeLeakedEnvironment(of: recipe, in: &bottle.settings)
         for (i, step) in recipe.steps.enumerated() {
             // The app parses these two lines into its progress display (#31): the step line
             // becomes the stage, the hint line the "this is slow, don't worry" text under it.
@@ -778,7 +780,6 @@ public struct RecipeRunner: Sendable {
                 // scope: a launcher's variable is for the client and what it starts.
                 if recipe.kind == .game {
                     bottle.settings.gameEnvironment[recipe.id, default: [:]][name] = value
-                    if bottle.settings.environment[name] == value { bottle.settings.environment.removeValue(forKey: name) }
                 } else {
                     bottle.settings.environment[name] = value
                 }
@@ -957,10 +958,13 @@ public extension Recipe {
     /// A bottle set up before 0.9.38 carries the recipe's variable in `environment` with the
     /// recipe's exact value; it moves to `gameEnvironment[recipe.id]` and leaves the bottle-wide
     /// list, so the next launch of any other game runs without it. A value the owner changed by
-    /// hand is not the recipe's and stays. Returns the names moved, in order, empty when nothing
-    /// was there to move, so a caller can save and say so only when something changed.
+    /// hand is not the recipe's and stays. So does the same value once it cannot be a leftover:
+    /// before the recipe was ever applied, and after the game has variables of its own, the line in
+    /// the environment's settings is the owner's (highball#1014, where every Play took it out).
+    /// Returns the names moved, in order, empty when nothing was there to move, so a caller can
+    /// save and say so only when something changed.
     static func scopeLeakedEnvironment(of recipe: Recipe, in settings: inout BottleSettings) -> [String] {
-        guard recipe.kind == .game else { return [] }
+        guard recipe.kind == .game, settings.recipes.contains(recipe.id), settings.gameEnvironment[recipe.id] == nil else { return [] }
         var moved: [String] = []
         for step in recipe.steps {
             guard case let .environment(name, value) = step, settings.environment[name] == value else { continue }
