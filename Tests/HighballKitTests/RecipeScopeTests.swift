@@ -76,12 +76,53 @@ final class RecipeScopeTests: XCTestCase {
         // A value the owner changed by hand is not the recipe's and stays where they put it.
         var edited = BottleSettings(name: "t", engineID: "e")
         edited.environment = ["MVK_SHADOW_IMPORT": "0"]
+        edited.recipes = ["the-sims-legacy-collection"]
         XCTAssertEqual(Recipe.scopeLeakedEnvironment(of: r, in: &edited), [])
         XCTAssertEqual(edited.environment["MVK_SHADOW_IMPORT"], "0")
         // A launcher's variable never moves.
         var l = BottleSettings(name: "t", engineID: "e")
         l.environment = ["DXMT_ALLOW_CROSS_PROCESS_SWAPCHAIN": "1"]
+        l.recipes = ["ea-app"]
         XCTAssertEqual(Recipe.scopeLeakedEnvironment(of: try recipe(launcher), in: &l), [])
+    }
+
+    /// highball#1014: a variable the owner had set for the whole environment went from its settings
+    /// when Play first applied a game recipe that sets the same one.
+    func testFirstApplyKeepsTheSameVariableSetByHand() async throws {
+        var (engine, bottle) = try fixtures()
+        bottle.settings.environment = ["MVK_SHADOW_IMPORT": "1", "MY_OWN": "x"]
+        var runner = RecipeRunner(engine: engine, bottle: bottle)
+        let r = try recipe(sims)
+        _ = try await runner.apply(r)
+        XCTAssertEqual(runner.bottle.settings.environment, ["MVK_SHADOW_IMPORT": "1", "MY_OWN": "x"], "the recipe never put it there")
+        XCTAssertEqual(runner.bottle.settings.gameEnvironment["the-sims-legacy-collection"], ["MVK_SHADOW_IMPORT": "1"])
+        // Nor does applying it again take it.
+        _ = try await runner.apply(r)
+        XCTAssertEqual(runner.bottle.settings.environment, ["MVK_SHADOW_IMPORT": "1", "MY_OWN": "x"])
+    }
+
+    /// The same variable set by hand once the game already has its own: every Play took it out again.
+    func testPlayKeepsTheSameVariableSetByHandLater() async throws {
+        let (engine, bottle) = try fixtures()
+        var runner = RecipeRunner(engine: engine, bottle: bottle)
+        let r = try recipe(sims)
+        _ = try await runner.apply(r)
+        var settings = runner.bottle.settings
+        settings.environment["MVK_SHADOW_IMPORT"] = "1"
+        XCTAssertEqual(Recipe.scopeLeakedEnvironment(of: r, in: &settings), [], "the game has its own, so this one is the owner's")
+        XCTAssertEqual(settings.environment, ["MVK_SHADOW_IMPORT": "1"])
+        XCTAssertEqual(settings.gameEnvironment["the-sims-legacy-collection"], ["MVK_SHADOW_IMPORT": "1"])
+    }
+
+    /// An environment from before 0.9.38 whose recipe is applied again before the game is played.
+    func testApplyingAgainMovesALeakedVariable() async throws {
+        var (engine, bottle) = try fixtures()
+        bottle.settings.environment = ["MVK_SHADOW_IMPORT": "1", "MY_OWN": "x"]
+        bottle.settings.recipes = ["the-sims-legacy-collection"]
+        var runner = RecipeRunner(engine: engine, bottle: bottle)
+        _ = try await runner.apply(try recipe(sims))
+        XCTAssertEqual(runner.bottle.settings.environment, ["MY_OWN": "x"])
+        XCTAssertEqual(runner.bottle.settings.gameEnvironment["the-sims-legacy-collection"], ["MVK_SHADOW_IMPORT": "1"])
     }
 
     /// Planet Coaster 2's recipe dropped its two Metal validation variables after they froze two
