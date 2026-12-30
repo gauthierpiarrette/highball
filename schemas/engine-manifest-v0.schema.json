@@ -17,6 +17,8 @@
     "direct3D9": {"type": ["string", "null"], "description": "wined3d keeps Direct3D 9 with Wine in automatic renderer modes; omitted uses the normal overlay behavior."},
     "baseEnv": {"$ref": "#/$defs/stringMap"},
     "appDefaults": {"type": ["object", "null"], "additionalProperties": {"type": "object", "additionalProperties": {"type": "string"}}},
+    "nativeGameIdentity": {"type": ["boolean", "null"], "description": "Intel engine supports a per-game Wine loader bundle for mapped Windows Steam executables."},
+    "nativeGameWindow": {"type": ["boolean", "null"], "description": "Intel engine supports opt-in native window controls in per-executable Mac Driver settings."},
     "rendererAppDefaults": {"type": ["object", "null"], "additionalProperties": {"type": "object", "additionalProperties": {"type": "object", "additionalProperties": {"type": "string"}}}},
     "components": {
       "type": "object",

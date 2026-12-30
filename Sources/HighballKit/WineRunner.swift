@@ -336,6 +336,17 @@ public struct WineRunner: Sendable {
         return LaunchResult(exitStatus: status, duration: duration, log: logURL, note: resolved.note)
     }
 
+    /// An engine change can also affect games launched from Steam's own window. Reconcile the
+    /// prefix as soon as the app sees the change and before a launch from the app or CLI.
+    public func clearUnsupportedNativeFeatures() async throws {
+        if engine.manifest.nativeGameIdentity != true || engine.manifest.isNativeARM64 {
+            try await SteamGameIdentity.shared.clear(in: bottle.url)
+        }
+        if engine.manifest.nativeGameWindow != true || engine.manifest.isNativeARM64 {
+            try await NativeWindowSettings.shared.clear(in: self)
+        }
+    }
+
     /// Runs the executable directly under `wine` (not `start /unix`) so the process stays attached and
     /// everything it and its children print lands in the log. The call returns when the program exits.
     /// `program` replaces the executable's Mac path on Wine's command line (a Windows path through
@@ -347,11 +358,19 @@ public struct WineRunner: Sendable {
         // First, while no server holds the hive: the syncs below start the environment's server.
         let linkedSteamView = (try? SteamRegistryView.repair(prefix: bottle.url)) == true
         let prefixVersion = Self.prefixWindowsVersion(prefix: bottle.url)
+        var note = headerNote
+        do {
+            try await clearUnsupportedNativeFeatures()
+        } catch {
+            try Task.checkCancellation()
+            let text = "Could not clean up native game settings for \(bottle.name): \(error.localizedDescription)"
+            onOutput?("note: \(text)")
+            note = [note, text].compactMap { $0 }.joined(separator: "; ")
+        }
         await syncMacFontSubstitutes()
         await syncDllOverridesRegistry()
         await syncEngineAppDefaults(renderer: renderer ?? bottle.settings.renderer)
         await syncKeyboardRegistry()
-        var note = headerNote
         if linkedSteamView {
             let text = "linked HKCU\\Software\\Wow6432Node\\Valve to Software\\Valve so 32-bit lookups find Steam (Rockstar launcher error 113)"
             onOutput?("note: \(text)")

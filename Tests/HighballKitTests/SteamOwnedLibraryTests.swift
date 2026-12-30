@@ -144,6 +144,37 @@ final class SteamOwnedLibraryTests: XCTestCase {
         XCTAssertEqual(parsed[1145361]?.type, "Music")
     }
 
+    func testIdentityUsesSteamWindowsExecutableInsideTheInstall() throws {
+        let info = try SteamAppInfo.parse(appinfo([
+            App(appid: 1, name: "Title", type: "game",
+                programs: [("0", "windows", "folder\\Title.exe"), ("1", "linux", "linux.exe"), ("2", "", "../out.exe")])
+        ]))
+        let names = try XCTUnwrap(info[1]?.windowsLaunchExecutables)
+        XCTAssertEqual(names, ["folder\\Title.exe", "../out.exe"])
+
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let game = root.appending(path: "game")
+        let exe = game.appending(path: "folder/Title.exe")
+        try FileManager.default.createDirectory(at: exe.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data().write(to: exe)
+        try Data().write(to: root.appending(path: "out.exe"))
+        let real = try XCTUnwrap(realpath(exe.path, nil))
+        defer { free(real) }
+        XCTAssertEqual(SteamGameIdentity.launchPaths(names, in: game), [String(cString: real)])
+    }
+
+    func testIdentityMapAgreesWithTheWineLoaderForTmpAliases() throws {
+        let root = URL(fileURLWithPath: "/private/tmp", isDirectory: true).appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let exe = root.appending(path: "Game.exe")
+        try Data().write(to: exe)
+        let alias = URL(fileURLWithPath: "/tmp", isDirectory: true).appending(path: root.lastPathComponent)
+        XCTAssertEqual(SteamGameIdentity.launchPaths(["Game.exe"], in: alias), [exe.path])
+        XCTAssertEqual(SteamGameIdentity.launchPaths(["Game.exe"], in: root), [exe.path])
+    }
+
     func testOnlySkipsTheRest() throws {
         let parsed = try SteamAppInfo.parse(appinfo(apps), only: [570940])
         XCTAssertEqual(Array(parsed.keys), [570940])

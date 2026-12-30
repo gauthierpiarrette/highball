@@ -107,6 +107,10 @@ public struct EngineManifest: Codable, Sendable, Identifiable {
     /// black, while the Wine 10 engine's Steam never touches Direct3D 11, so the engine asks for
     /// CommandLineAppend = --disable-gpu (patch 0006), the software path (highball#202, 2026-09-26).
     public var appDefaults: [String: [String: String]]?
+    /// This engine can start a mapped Windows executable in its own macOS app bundle.
+    public var nativeGameIdentity: Bool?
+    /// This engine supports native window controls and optional free cursor in windowed mode.
+    public var nativeGameWindow: Bool?
     /// `appDefaults` for launches in one renderer mode, keyed by the mode's raw value. A value here
     /// replaces the engine's value of the same name for that mode. First use: Steam's browser gets
     /// --in-process-gpu under D3DMetal and DXMT, whose overlay stays hidden on macOS 27 without it;
