@@ -20,6 +20,27 @@ enum HighballEntryPoint {
     }
 }
 
+/// The app's report buttons, which all open the same pre-filled issue (BugReport.url). Building it
+/// samples a live game for seconds (BugReport.sampleRunningGames), so it runs off the main thread,
+/// and while one is being built a further click does nothing: each would start another sampling
+/// run beside it.
+@MainActor enum ProblemReport {
+    private static var building = false
+
+    static func open() {
+        guard !building else { return }
+        building = true
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
+        Task.detached {
+            let url = BugReport.url(version: version)
+            await MainActor.run {
+                building = false
+                NSWorkspace.shared.open(url)
+            }
+        }
+    }
+}
+
 struct HighballApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @State private var state = AppState()
@@ -75,9 +96,7 @@ struct HighballApp: App {
                 // Cleanup after a crash or a "leave running" quit — no Activity Monitor needed.
                 Button(L("Stop All Windows Processes")) { state.killAllBottles() }
                 // Pre-filled GitHub issue: version, chip/macOS, newest log tail (issue #7).
-                Button(L("Report a Problem…")) {
-                    NSWorkspace.shared.open(BugReport.url(version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"))
-                }
+                Button(L("Report a Problem…")) { ProblemReport.open() }
             }
         }
         Settings { SettingsView().environment(state).preferredColorScheme(.dark) }
@@ -445,12 +464,10 @@ private extension View {
                isPresented: .init(get: { state.pendingD3DMetal != nil }, set: { if !$0 { state.pendingD3DMetal = nil } }),
                presenting: state.pendingD3DMetal) { pending in
             Button(L("Turn it on and play")) { state.enableD3DMetalAndPlay() }
-            if let other = GamePageCopy.otherWorkingRenderer(state.gameDB.entry(for: pending.item)) {
+            // A mode the row recorded as working, else the default mode when no row needs D3DMetal (#61 had no way out
+            // short of a new bottle), else none. A program that only has DirectX 12 gets vkd3d-proton or nothing.
+            if let other = pending.alternative(entry: state.gameDB.entry(for: pending.item)) {
                 Button(String(format: L("Play with %@"), GamePageCopy.plainName(other))) { state.playPendingD3DMetal(with: other) }
-            } else if state.gameDB.entry(for: pending.item)?.effectiveRenderer() != .d3dmetal {
-                // The ask came from the environment's setting, not a row that needs D3DMetal:
-                // the default mode is a real way out (#61 had none short of a new bottle).
-                Button(String(format: L("Play with %@"), GamePageCopy.plainName(.dxmt))) { state.playPendingD3DMetal(with: .dxmt) }
             }
             Button(L("Read Apple's licence")) {
                 state.licenseEngine = pending.engine
@@ -459,11 +476,13 @@ private extension View {
             }
             Button(L("Not now"), role: .cancel) { state.pendingD3DMetal = nil }
         } message: { pending in
-            Text(GamePageCopy.d3dMetalAsk(title: pending.item.title, entry: state.gameDB.entry(for: pending.item)))
+            Text(pending.message(entry: state.gameDB.entry(for: pending.item)))
         }
     }
     @MainActor func engineAsk(_ state: AppState) -> some View {
-        self.alert(state.pendingEngine.map { String(format: L("%@ needs the %@ engine"), $0.recipe.title, GamePageCopy.shortEngineName($0.manifest)) } ?? "",
+        self.alert(state.pendingEngine.map { GamePageCopy.engineAskTitle(recipe: $0.recipe, manifest: $0.manifest,
+                                                                         current: state.installedManifest(for: $0.bottle),
+                                                                         existing: $0.fit.flatMap(state.installedManifest(for:))) } ?? "",
                isPresented: .init(get: { state.pendingEngine != nil }, set: { if !$0 { state.pendingEngine = nil } }),
                presenting: state.pendingEngine) { pending in
             // With other programs installed here, a new environment is the safe choice and comes
@@ -492,7 +511,9 @@ private extension View {
                                         others: state.otherProgramCount(in: pending.bottle, besides: pending.recipe),
                                         existing: pending.fit.map { ($0.name, pending.item?.otherBottles.contains($0.name) == true) },
                                         canMove: state.canMove(pending.bottle, to: pending.manifest),
-                                        carriesGame: state.canCarryGame(pending.item, from: pending.bottle)))
+                                        carriesGame: state.canCarryGame(pending.item, from: pending.bottle),
+                                        current: state.installedManifest(for: pending.bottle),
+                                        existingEngine: pending.fit.flatMap(state.installedManifest(for:))))
         }
     }
     /// A game whose recipe pins a preview engine this Mac does not see yet (AppState.previewOffer).
@@ -756,8 +777,7 @@ private extension View {
             Button(String(format: L("Use %@ for this game"), GamePageCopy.plainName(trial.next))) { state.acceptRendererTrial() }
             Button(L("Report how it went…")) {
                 state.rendererTrial = nil
-                let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
-                Task.detached { let url = BugReport.url(version: version); await MainActor.run { NSWorkspace.shared.open(url) } }
+                ProblemReport.open()
             }
             Button(L("Not now"), role: .cancel) { state.rendererTrial = nil }
         } message: { trial in
@@ -813,7 +833,7 @@ private extension View {
             if !state.errorIsPartialSuccess {
                 Button(L("Report this problem…")) {
                     state.errorMessage = nil
-                    NSWorkspace.shared.open(BugReport.url(version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"))
+                    ProblemReport.open()
                 }
             }
             Button(L("OK"), role: .cancel) { state.errorMessage = nil }
@@ -885,11 +905,15 @@ struct CreateBottleSheet: View {
             GroupBox(L("Engine")) {
                 VStack(alignment: .leading, spacing: 10) {
                     EngineSummary(choice: selected, isDefault: id == state.defaultEngine?.id)
-                    if choices.contains(where: { $0.id != id && $0.selectable }) {
-                        Button(L("Change…")) { showChooser = true }
-                    } else {
-                        Text(L("No other engines are available for this Mac.")).font(.caption).foregroundStyle(.secondary)
-                        Button(L("Choose an engine…")) { showChooser = true }
+                    // With no engine installed there is nothing to change from, and the chooser
+                    // needs a starting selection: setup in the main window installs the first one.
+                    if id != nil {
+                        if choices.contains(where: { $0.id != id && $0.selectable }) {
+                            Button(L("Change…")) { showChooser = true }
+                        } else {
+                            Text(L("No other engines are available for this Mac.")).font(.caption).foregroundStyle(.secondary)
+                            Button(L("Choose an engine…")) { showChooser = true }
+                        }
                     }
                     if selected?.installed == false, selected?.missing == false {
                         Text(L("Downloads before setup")).font(.caption).foregroundStyle(.secondary)

@@ -264,51 +264,222 @@ public enum BugReport {
     static let maxHeadBytes = 1 << 20
     static let maxTailBytes = 256 << 10
 
-    /// Wine infrastructure and launcher processes that are never the frozen game. Anything
-    /// else running from a bottle's drive_c with an .exe suffix is a candidate.
+    /// Wine's services, Windows' tools, store clients and their helpers, which are never the
+    /// frozen game, by file name wherever they lie. Besides Steam's and Epic's, the EA app's
+    /// (EADesktop.exe, EABackgroundService.exe), Ubisoft Connect's (upc.exe, UplayWebCore.exe),
+    /// Battle.net's, Rockstar's (RockstarService.exe, SocialClubHelper.exe) and GOG Galaxy's
+    /// (GalaxyClient.exe, GalaxyCommunication.exe). A store client's generic names count by its
+    /// folder instead (`storeFolders`). Windows' own folder and Steam's own programs are left out
+    /// besides, the folder by its path and Steam's programs by their path and name
+    /// (`mayBeTheGame`).
     static let infraExes: Set<String> = [
         "steam.exe", "steamwebhelper.exe", "steamservice.exe", "steamerrorreporter.exe",
         "services.exe", "svchost.exe", "winedevice.exe", "plugplay.exe", "rpcss.exe",
         "explorer.exe", "wineboot.exe", "conhost.exe", "rundll32.exe", "reg.exe",
         "gameoverlayui.exe", "gameoverlayui64.exe", "x86launcher.exe", "cmd.exe",
         "epicgameslauncher.exe", "epicwebhelper.exe", "unrealcefsubprocess.exe",
+        "eadesktop.exe", "eabackgroundservice.exe", "upc.exe", "uplaywebcore.exe",
+        "battle.net.exe", "battle.net launcher.exe", "rockstarservice.exe", "socialclubhelper.exe",
+        "galaxyclient.exe", "galaxycommunication.exe",
     ]
 
-    /// Parses `ps -Ao pid=,command=` output into candidate game processes: anything running
-    /// out of a bottle's drive_c that isn't wine plumbing or a launcher. Pure for testability.
-    public static func gameProcesses(fromPS ps: String) -> [(pid: Int32, exe: String)] {
-        var out: [(Int32, String)] = []
-        for line in ps.split(separator: "\n") {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard let sp = trimmed.firstIndex(of: " "), let pid = Int32(trimmed[..<sp]) else { continue }
-            let command = String(trimmed[trimmed.index(after: sp)...])
-            guard command.contains("/drive_c/") else { continue }
-            // The executable path ends at ".exe"; what follows are the game's own arguments.
-            guard let range = command.range(of: ".exe", options: [.caseInsensitive]) else { continue }
-            let exePath = String(command[..<range.upperBound])
-            let exe = (exePath as NSString).lastPathComponent.lowercased()
-            guard !infraExes.contains(exe) else { continue }
-            out.append((pid, exe))
+    /// Store clients' own folders, in `SessionWatch.pathForm`, whose programs are never the game:
+    /// Rockstar's launcher (Launcher.exe, with RockstarService.exe beside it) and Battle.net's
+    /// update agent (Agent.exe, under `C:\ProgramData\Battle.net\Agent`). A game can ship a file
+    /// of either name, so these count by the folder alone.
+    static let storeFolders = ["/rockstar games/launcher/", "/battle.net/agent/"]
+
+    /// How many words of a command line the program's name is looked for in
+    /// (`program(of:wineLoaded:)`).
+    static let maxProgramWords = 32
+
+    /// A process as the report weighs it: what ProcessTable read of it, the path it was started by
+    /// (`ProcessTable.isWineLoader`), the Wine prefix its environment names, its memory footprint
+    /// and its resident memory (`ProcessTable.memory`).
+    public typealias LiveProcess = (facts: ProcessFacts, executablePath: String, prefix: String?,
+                                    footprintBytes: UInt64, residentBytes: UInt64)
+
+    /// The processes to sample, best first. A candidate is a Wine process (a WINEPREFIX in its
+    /// environment) whose program (`program(of:wineLoaded:)`) may be the game (`mayBeTheGame`).
+    /// The program counts in whatever form its starter wrote it, because Wine shows the Mac a
+    /// process's Windows command line. A game Steam started reads
+    /// `C:\Program Files (x86)\Steam\steamapps\common\Game\Game.exe`, one a launcher started
+    /// `.\lib\windows-i686\Game.exe`, one a batch file started `Game -windowed`, since cmd starts a
+    /// program it found on disk by the command as typed (spawn_external_full_path). Only a program
+    /// started by its Mac path shows that path, and a game on an external disk has no drive_c in
+    /// it. The rule this replaced kept only lines with drive_c and an .exe, so it missed all of
+    /// them (highball#910, a frozen game whose report had no sample). A name without .exe counts
+    /// only for a process started by a Wine loader (`ProcessTable.isWineLoader`), which runs a
+    /// Windows program. A Mac program Wine started (a shell, mono) carries the prefix too, but its
+    /// command line is its own, so it counts only by an .exe as before. A program named by its bare
+    /// name that is one of the prefix's Windows files is left out as well (`isWindowsFile`): a
+    /// batch file's `ping -n 5 127.0.0.1` takes no sample. The largest memory footprint comes first:
+    /// the frozen game holds far more than a crash reporter beside it (crs-handler.exe next to
+    /// Spider-Man2.exe), which must not take its sample. The footprint decides and not the
+    /// resident size, because a frozen game touches nothing and its pages are compressed first: a
+    /// 200 MB stand-in read 960 KB resident and lost first place to a 60 MB crs-video.exe still at
+    /// work, while their footprints read 206 MB and 62 MB (measured under memory pressure). The
+    /// resident size only breaks a tie. A command line whose first word is one of those tools by
+    /// its bare name is left out too, whatever .exe its arguments name (`isWindowsTool`). Pure but
+    /// for that look in the Windows folder, so it is tested without processes.
+    public static func gameProcesses(among processes: [LiveProcess]) -> [(pid: Int32, exe: String)] {
+        processes.compactMap { process -> (pid: Int32, exe: String, footprint: UInt64, resident: UInt64)? in
+            guard process.facts.isWine else { return nil }
+            let wineLoaded = ProcessTable.isWineLoader(executablePath: process.executablePath)
+            // A Windows tool named by its bare name keeps that name, whatever .exe its arguments
+            // name (`find Game.exe`, `start Game.exe`), so it is judged before any words join.
+            if let first = process.facts.arguments.first, isWindowsTool(first, prefix: process.prefix) { return nil }
+            let program = program(of: process.facts.arguments, wineLoaded: wineLoaded)
+            guard mayBeTheGame(program, wineLoaded: wineLoaded), !isWindowsFile(program, prefix: process.prefix) else { return nil }
+            return (process.facts.pid, SessionWatch.exeName(of: program), process.footprintBytes, process.residentBytes)
         }
-        return out
+        .sorted { a, b in
+            if a.footprint != b.footprint { return a.footprint > b.footprint }
+            if a.resident != b.resident { return a.resident > b.resident }
+            return a.pid < b.pid
+        }
+        .map { ($0.pid, $0.exe) }
+    }
+
+    /// A process's program in `SessionWatch.pathForm`, its quotes dropped, and the `\\?\`, `\\.\` or
+    /// `\??\` before a Windows path too (`windowsForm`). A Mac program's is its first word, since its
+    /// arguments are its own. So is a Wine-loaded program's when that word is a Mac path, ends in .exe
+    /// or is the loader's own name. Wine keeps the Mac arguments a program was started with, its loader
+    /// dropped (ntdll's rebuild_argv), and a loader that has not done that yet shows its own command
+    /// line (`.../lib/wine/x86_64-unix/wine cmd /c ...` two seconds after the start while a prefix was
+    /// made, Wine 11 r35). Otherwise Wine split a Windows command line at its spaces (build_argv), and
+    /// the program is the words up to the first one ending in .exe, from `C:\Program`
+    /// `Files\...\Game.exe`, `My` `Game.exe` or `.\Game` `Folder\Game.exe` written unquoted. That word
+    /// is looked for among the first `maxProgramWords`, up to a switch (`/im`, `-windowed`), which no
+    /// path cut at its spaces holds, so `taskkill /im Game.exe` is taskkill. A lone `-` is a word of a
+    /// folder name (`Jedi Knight - Jedi Academy`). Without one the program is the first word, a program
+    /// started without its .exe.
+    static func program(of arguments: [String], wineLoaded: Bool) -> String {
+        let words = arguments.prefix(maxProgramWords).map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
+        guard let first = words.first else { return "" }
+        let program = windowsForm(SessionWatch.pathForm(first))
+        guard wineLoaded, !program.hasPrefix("/"), !program.hasSuffix(".exe"),
+              !ProcessTable.isWineLoader(executablePath: program) else { return program }
+        for end in words.indices.dropFirst() {
+            let word = words[end]
+            if word.hasPrefix("/") || (word.hasPrefix("-") && word != "-") { break }
+            if word.lowercased().hasSuffix(".exe") { return windowsForm(SessionWatch.pathForm(words[...end].joined(separator: " "))) }
+        }
+        return program
+    }
+
+    /// A Windows path in `SessionWatch.pathForm` without the `\\?\`, `\\.\` or `\??\` it may be
+    /// written with (`/?/c:/...`, `/./c:/...` and `/??/c:/...` in that form), so it reads as the
+    /// drive path it names.
+    static func windowsForm(_ path: String) -> String {
+        for lead in ["/?/", "/./", "/??/"] where path.hasPrefix(lead) { return String(path.dropFirst(lead.count)) }
+        return path
+    }
+
+    /// Whether a program (`program(of:wineLoaded:)`) may be the game. It is named as an .exe or,
+    /// for a Wine-loaded process, by a Windows name without one (`game`, never a Mac path or the
+    /// loader's own name), which `SessionWatch.exeName` completes. And it is not in Windows' own
+    /// folder (`c:/windows/...`, or `.../drive_c/windows/...` by its Mac path), not in a store
+    /// client's folder (`storeFolders`), not one of Steam's own programs, not one of Windows'
+    /// programs started by its bare name, and not in `infraExes`.
+    static func mayBeTheGame(_ program: String, wineLoaded: Bool) -> Bool {
+        let named = program.hasSuffix(".exe")
+            || (wineLoaded && !program.isEmpty && !program.hasPrefix("/") && !ProcessTable.isWineLoader(executablePath: program))
+        guard named, !infraExes.contains(SessionWatch.exeName(of: program)) else { return false }
+        if program.range(of: "^[a-z]:/windows/|/drive_c/windows/", options: .regularExpression) != nil { return false }
+        if storeFolders.contains(where: { program.contains($0) }) { return false }
+        if SessionWatch.isSteamProgram(program) || SessionWatch.isWindowsProgram(program) { return false }
+        // Steam's own folder by its Mac path, which SessionWatch.isSteamProgram reads only in its
+        // Windows form.
+        let inSteam = ["/drive_c/program files (x86)/steam/", "/drive_c/program files/steam/"].contains { program.contains($0) }
+        return !inSteam || program.contains("/steamapps/")
+    }
+
+    /// Whether a command line's first word names one of Windows' or Wine's own tools, or a store
+    /// client's program, by its bare name: a Windows program (`SessionWatch.isWindowsProgram`), a
+    /// name in `infraExes` or a file of the prefix's Windows folder (`isWindowsFile`). Then the
+    /// process is that program, and the words after it are its own arguments
+    /// (`icacls Game.exe /grant ...`).
+    static func isWindowsTool(_ word: String, prefix: String?) -> Bool {
+        let bare = windowsForm(SessionWatch.pathForm(word.trimmingCharacters(in: CharacterSet(charactersIn: "\""))))
+        guard !bare.isEmpty, !bare.contains("/") else { return false }
+        return SessionWatch.isWindowsProgram(bare) || infraExes.contains(SessionWatch.exeName(of: bare))
+            || isWindowsFile(bare, prefix: prefix)
+    }
+
+    /// Whether a program named by its bare name, no folder, is a file of the prefix's Windows
+    /// folder: system32, syswow64 or the Windows folder itself. A batch file starts Windows' tools
+    /// that way (`ping -n 150 127.0.0.1` from `cmd /c`, measured on Wine 11 r35), and a game's file
+    /// is not there. At most three stats, and only for a bare name.
+    static func isWindowsFile(_ program: String, prefix: String?) -> Bool {
+        guard let prefix, !prefix.isEmpty, !program.isEmpty, !program.contains("/") else { return false }
+        let name = SessionWatch.exeName(of: program)
+        return ["drive_c/windows/system32", "drive_c/windows/syswow64", "drive_c/windows"].contains {
+            FileManager.default.fileExists(atPath: "\(prefix)/\($0)/\(name)")
+        }
+    }
+
+    /// Every process of the Mac whose command line this user can read, ours left out, as
+    /// `gameProcesses(among:)` weighs it. Only a Wine process can be a candidate, so only its
+    /// memory is read.
+    static func liveProcesses() -> [LiveProcess] {
+        let me = getpid()
+        return ProcessTable.allPIDs().compactMap { pid -> LiveProcess? in
+            guard pid != me, let read = ProcessTable.commandLineAndEnvironment(of: pid) else { return nil }
+            let prefix = read.environment["WINEPREFIX"].flatMap { $0.isEmpty ? nil : $0 }
+            let facts = ProcessFacts(pid: pid, arguments: read.arguments, workingDirectory: nil, isWine: prefix != nil)
+            let memory = facts.isWine ? ProcessTable.memory(of: pid) : nil
+            return (facts, read.executablePath, prefix, memory?.footprint ?? 0, memory?.resident ?? 0)
+        }
     }
 
     /// The issue #21 lesson, made permanent: a frozen game produces no crash, no exit and no
     /// fresh log lines, so a report filed DURING the freeze used to contain nothing at all —
     /// five diagnostic rounds to learn where one stack trace would have answered it. Now the
-    /// report button samples any live game process (macOS `sample`, 5 s) into the logs
-    /// directory, and the digest names the file so the user attaches it.
+    /// report button samples the live game (macOS `sample`, 5 s), the two likeliest Wine
+    /// processes (`gameProcesses(among:)`), into the logs directory, and the digest names the
+    /// files so the user attaches them. That takes seconds, so the app builds a report off the
+    /// main thread and one at a time (ProblemReport).
     static func sampleRunningGames(paths: HighballPaths) -> [String] {
-        guard let ps = try? Shell.capture("/bin/ps", ["-Ao", "pid=,command="], env: SessionWatch.psEnvironment) else { return [] }
         var written: [String] = []
-        for (pid, exe) in gameProcesses(fromPS: ps).prefix(2) {
+        let end = Date().addingTimeInterval(samplesDeadline)
+        for (pid, exe) in gameProcesses(among: liveProcesses()).prefix(2) {
+            let left = min(sampleDeadline, end.timeIntervalSinceNow)
+            guard left > 0 else { break }
             let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "")
             let file = paths.logs.appending(path: "\(stamp)-sample-\(exe).txt")
-            if (try? Shell.run("/usr/bin/sample", [String(pid), "5", "-f", file.path])) != nil {
-                written.append(file.lastPathComponent)
-            }
+            if sample(pid: pid, into: file, deadline: left) { written.append(file.lastPathComponent) }
         }
         return written
+    }
+
+    /// How long one `sample` may take, its 5 s of sampling and the symbol lookup after it, before
+    /// it is stopped, and how long both may take together (`sampleRunningGames`).
+    static let sampleDeadline: TimeInterval = 60
+    static let samplesDeadline: TimeInterval = 75
+
+    /// Samples a process for 5 s into a file, and whether that worked. A sample still running
+    /// after `sampleDeadline` is stopped and counts as failed, so the report button, which takes
+    /// no second click while a report is being built, never waits on one forever.
+    static func sample(pid: Int32, into file: URL, deadline: TimeInterval = sampleDeadline,
+                       tool: String = "/usr/bin/sample") -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: tool)
+        process.arguments = [String(pid), "5", "-f", file.path]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return false }
+        let end = Date().addingTimeInterval(deadline)
+        while process.isRunning, Date() < end { usleep(100_000) }
+        guard !process.isRunning else {
+            // sample ends at once on SIGTERM. One stuck in the kernel is left behind after a few
+            // seconds rather than waited for.
+            process.terminate()
+            let gone = Date().addingTimeInterval(5)
+            while process.isRunning, Date() < gone { usleep(100_000) }
+            return false
+        }
+        return process.terminationStatus == 0
     }
 
     /// Where a launch can leave a log: Highball's own directory, plus the per-process files DXVK
@@ -350,7 +521,9 @@ public enum BugReport {
     /// end is always MoltenVK warning spam, while the block naming the backend sits thousands of
     /// lines earlier (line 6547 of 8185 in the issue #21 logs).
     public static func digest(_ text: String) -> String {
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        // Redacted before anything is clipped: a line cut at 300 characters could otherwise end
+        // inside the account name, and a partial name matches neither form.
+        let lines = redactHome(text).split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         guard !lines.isEmpty else { return "" }
         var keep = Set<Int>()
         var note: [Int: String] = [:]
@@ -406,7 +579,7 @@ public enum BugReport {
             previous = i
         }
         collapse()
-        return redactHome(trim(out))
+        return trim(out)
     }
 
     /// Longest single line kept. Bounds the digest and, not incidentally, stops a very long opaque
@@ -441,11 +614,50 @@ public enum BugReport {
         return (head + ["… \(dropped) digest lines dropped …"] + tail.reversed()).joined(separator: "\n")
     }
 
-    /// Replaces the user's home directory with `~`. Wine command lines and DLL search paths are
-    /// absolute, so they carry the account name into a public issue for no diagnostic gain.
+    /// Replaces the user's home directory with `~`, and the account name with `~` in Windows-form
+    /// paths. Wine command lines and DLL search paths are absolute, so they carry the account name
+    /// into a public issue for no diagnostic gain. The home is also seen through Wine's Z: drive
+    /// (`Z:\Users\<name>\Library\…`, as the launch header prints HB_D3D12_REAL), with doubled
+    /// backslashes inside Wine's `L"…"` strings, and Wine names the Windows profile folder after
+    /// the account (`C:\users\<name>\AppData\…`). Only the Unix form was replaced, so a report put
+    /// a player's account name in a public issue (highball#978).
     static func redactHome(_ text: String) -> String {
-        let home = NSHomeDirectory()
-        return home.count > 1 ? text.replacingOccurrences(of: home, with: "~") : text
+        redactHome(text, home: NSHomeDirectory(), userName: NSUserName())
+    }
+
+    /// `redactHome` with the home and the account name given, for tests. The name is replaced only
+    /// as a whole path segment right after a `Users` segment, never as plain text: another report
+    /// came from an account named "or", and a text replace would have eaten every "or" and "for"
+    /// in the log. Only the name becomes `~`, so the rest of the path still reads
+    /// (`Z:\Users\~\Library\…`).
+    static func redactHome(_ text: String, home: String, userName: String) -> String {
+        var out = home.count > 1 ? text.replacingOccurrences(of: home, with: "~") : text
+        let names = accountNames(home: home, userName: userName)
+        guard !names.isEmpty else { return out }
+        // One to four backslashes or slashes, after any drive letter or none, "Users", the same
+        // separator again, then the name. No letter, digit, dot, underscore or hyphen may follow
+        // the name, so Users\or never matches inside Users\oracle or Users\or.old. Slashes count
+        // too: a launch header prints a program under Wine's profile folder as
+        // `…/drive_c/users/<name>/AppData/…`, and Windows programs write `C:/users/<name>/…`.
+        // Four backslashes are a path escaped twice, a JSON string inside JSON (the review of 0.10.33).
+        let alternatives = names.sorted { $0.count > $1.count }.map(NSRegularExpression.escapedPattern(for:))
+        let pattern = #"(([\\/]{1,4})users\2)(?:"# + alternatives.joined(separator: "|") + #")(?![\p{L}\p{N}._-])"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return out }
+        out = regex.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "$1~")
+        return out
+    }
+
+    /// The account's name as Windows paths carry it: the home folder's own name, and the login
+    /// name when it differs. Empty when neither names anything.
+    static func accountNames(home: String, userName: String) -> [String] {
+        var names: [String] = []
+        for candidate in [(home as NSString).lastPathComponent, userName] {
+            let name = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty, !name.contains("/"), name != "~",
+                  !names.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) else { continue }
+            names.append(name)
+        }
+        return names
     }
 
     /// An error line stripped of what varies between otherwise identical occurrences: Wine's
@@ -513,9 +725,11 @@ public enum BugReport {
         return ["-reg", "-steam-shutdown", "-winecfg"].contains { name.hasSuffix($0) }
     }
 
-    /// `samplingLiveGames: false` skips the live-process sample (tests; callers that must not
-    /// block for the ~5 s a sample takes).
-    public static func url(version: String, paths: HighballPaths = HighballPaths(), samplingLiveGames: Bool = true) -> URL {
+    /// `samplingLiveGames: false` skips the live-process sample (tests, and callers that must not
+    /// block for the seconds the samples take, `sampleRunningGames`). `now` is the report's time,
+    /// which the Steam section prints (`steamLaunchSection`), given so tests can fix it.
+    public static func url(version: String, paths: HighballPaths = HighballPaths(), samplingLiveGames: Bool = true,
+                           now: Date = Date()) -> URL {
         let chip = Machine.chip()
         let macos = Machine.macOSVersion()
         var logDigest = ""
@@ -525,9 +739,14 @@ public enum BugReport {
             logDigest += "Live game sampled during this report — PLEASE ATTACH from ~/Library/Application Support/Highball/logs/:\n"
                 + samples.map { "  \($0)" }.joined(separator: "\n") + "\n\n"
         }
+        // Kept whole while `logField` shrinks the digest, and small enough to leave it room.
+        var steamLaunches = ""
         if let found = mostInformativeLog(in: logDirectories(paths)) {
             // Name the full file too: the digest is a summary, and triage may want the original.
             logDigest += "\(redactHome(found.url.path)):\n\(digest(found.text))"
+            if let section = steamLaunchSection(forLog: found.text, reportedAt: SteamGameAction.stamp(at: now)) {
+                steamLaunches = "\n\n" + section
+            }
         }
         func url(log: String) -> URL {
             var comps = URLComponents(string: "https://github.com/gauthierpiarrette/highball/issues/new")!
@@ -539,15 +758,115 @@ public enum BugReport {
             ]
             return comps.url!
         }
-        // Shrink from the middle until the encoded URL fits, as `trim` does: the head holds the launch
-        // header and the configuration, the tail how the run ended. Cutting the tail here lost the
-        // crash from reports whose digest was long (highball#618, cut 50 repeats before the end).
-        var result = url(log: logDigest)
-        while result.absoluteString.count > maxURLCharacters, logDigest.count > 400 {
-            logDigest = shortened(logDigest)
-            result = url(log: logDigest)
+        return url(log: logField(digest: logDigest, kept: steamLaunches) { url(log: $0).absoluteString.count <= maxURLCharacters })
+    }
+
+    /// The issue's log field: `digest` shrunk from the middle until `fits` takes the field, as
+    /// `trim` does, then `kept` whole after it. The digest's head holds the launch header and the
+    /// configuration, its tail how the run ended. Cutting the tail here lost the crash from reports
+    /// whose digest was long (highball#618, cut 50 repeats before the end). `kept` is Steam's
+    /// record of its launches, which no cut may touch (highball#998).
+    static func logField(digest: String, kept: String, fits: (String) -> Bool) -> String {
+        var digest = digest
+        while !fits(digest + kept), digest.count > 400 { digest = shortened(digest) }
+        return digest + kept
+    }
+
+    // MARK: - Steam's launches
+
+    /// A game launched through a Steam client that is already running writes its output into the
+    /// log of the launch that started the client. That log's header names the client's launch
+    /// (`steam.exe -silent -applaunch 22380`, Fallout New Vegas), not the game that failed, so
+    /// twice a report's log looked like another game's and said nothing of where Steam stopped
+    /// the launch (highball#749, highball#998). Steam records each launch's steps in its own
+    /// console log, and a few lines of it say which game Steam was launching and how far it got.
+    static let maxSteamLaunches = 3
+    static let maxSteamSteps = 12
+    /// The section is kept whole while the digest shrinks (`logField`), so it must leave the digest
+    /// room under `maxURLCharacters`, and it is measured as the URL carries it (`queryLength`). A
+    /// space takes three characters there, and a letter outside ASCII six to twelve, so a budget
+    /// counted in characters let a section in another script take several times its room. Built
+    /// after each of the 312 launch ends in a real Steam's two console logs, three launches whole
+    /// with the title and its report time took 989 at the median and 1119 at most, and 6 of them
+    /// went past 1050 (2026-12-26). Those lose their oldest launch's earliest steps first.
+    static let maxSteamSectionEncodedCharacters = 1050
+
+    /// The section for a report whose log is a Steam launch, read from that Steam's
+    /// `logs/console_log.txt`, its last `maxBytes`. Nil for any other log, and when Steam's log is
+    /// missing or holds no launch. Steam moves console_log.txt to console_log.previous.txt from
+    /// time to time, even in the middle of a launch (a CloverPit Demo launch wrote its steps up to
+    /// DelayLaunch in the old file and the rest in the new one, 2026-09-29). So when the new file is
+    /// read whole and holds fewer than `maxSteamLaunches` launches, the old file's tail goes before
+    /// it, joined before the launches are told apart, and a launch split between them reads as one.
+    /// A new file read only in part keeps its older launches, and maybe a client start, in the part
+    /// not read, so the old file is left out then. `reportedAt` goes to the title as
+    /// `steamLaunchSection(consoleLog:files:reportedAt:)` says.
+    static func steamLaunchSection(forLog text: String, reportedAt: String, maxBytes: Int = maxTailBytes) -> String? {
+        guard let steam = steamFolder(launchedBy: text) else { return nil }
+        let logs = steam.appending(path: "logs")
+        guard let current = SteamGameAction.tail(of: logs.appending(path: "console_log.txt"), maxBytes: maxBytes) else { return nil }
+        if current.isWhole, SteamGameAction.launches(lines: SteamGameAction.lines(current.text)).count < maxSteamLaunches,
+           let previous = SteamGameAction.tail(of: logs.appending(path: "console_log.previous.txt"), maxBytes: maxBytes) {
+            return steamLaunchSection(consoleLog: previous.text + "\n" + current.text,
+                                      files: "console_log.previous.txt and console_log.txt", reportedAt: reportedAt)
         }
-        return result
+        return steamLaunchSection(consoleLog: current.text, reportedAt: reportedAt)
+    }
+
+    /// The Steam folder of a log whose `# wine ` header line names Steam's own steam.exe, in any
+    /// letter case, nil for any other log. The header joins the command's words with spaces and the
+    /// path has spaces of its own (`Program Files (x86)`, a volume named `Game Disk`), so the
+    /// program is everything up to the first word that ends in .exe.
+    static func steamFolder(launchedBy text: String) -> URL? {
+        let lead = "# wine "
+        // The header opens the log, and a log can be over a megabyte.
+        guard let header = text.prefix(16 << 10).split(whereSeparator: \.isNewline).first(where: { $0.hasPrefix(lead) }) else { return nil }
+        let command = header.dropFirst(lead.count)
+        var from = command.startIndex
+        while let exe = command.range(of: ".exe", options: .caseInsensitive, range: from..<command.endIndex) {
+            guard exe.upperBound == command.endIndex || command[exe.upperBound].isWhitespace else {
+                from = exe.upperBound
+                continue
+            }
+            let program = String(command[..<exe.upperBound])
+            guard program.hasPrefix("/"), program.lowercased().hasSuffix("/steam/steam.exe") else { return nil }
+            return URL(fileURLWithPath: program).deletingLastPathComponent()
+        }
+        return nil
+    }
+
+    /// The length `text` takes as a value in the report URL's query, encoded as `url` encodes it.
+    static func queryLength(_ text: String) -> Int {
+        var comps = URLComponents()
+        comps.queryItems = [URLQueryItem(name: "", value: text)]
+        // The query reads "=" and then the value.
+        return (comps.percentEncodedQuery?.count ?? 1) - 1
+    }
+
+    /// Steam's newest launches as a report prints them: a title naming the `files` read and the
+    /// report's time, then one line per launch, newest last, at most `maxSteamLaunches` of them in
+    /// `maxSteamSectionEncodedCharacters`. The newest launch gets the room first, since it is the
+    /// one most likely to have failed. Redacted before any line is cut, as `digest` is. Nil when
+    /// the log holds no GameAction line.
+    ///
+    /// A launch that ends on a wait nobody answered ends its line with the time Steam reached the
+    /// wait, which reads the same whether the report came a second later or an hour later. So the
+    /// title gives `reportedAt`, the report's local time in Steam's own format
+    /// (`SteamGameAction.stamp(at:in:)`). Steam's stamps carry no zone, so the issue's own time on
+    /// GitHub cannot be set against them, and this one can (highball#998).
+    static func steamLaunchSection(consoleLog text: String, files: String = "console_log.txt", reportedAt: String) -> String? {
+        let launches = SteamGameAction.launches(lines: SteamGameAction.lines(redactHome(text))).suffix(maxSteamLaunches)
+        guard !launches.isEmpty else { return nil }
+        let title = "Steam's newest launches (Steam/logs/\(files)), report at \(reportedAt):"
+        var shown: [String] = []
+        for launch in launches.reversed() {
+            let line = SteamGameAction.summary(launch, maxSteps: maxSteamSteps) {
+                queryLength(([title, $0] + shown).joined(separator: "\n")) <= maxSteamSectionEncodedCharacters
+            }
+            guard let line else { break }
+            shown.insert(line, at: 0)
+        }
+        return ([title] + shown).joined(separator: "\n")
     }
 
     /// `text` at about three quarters of its length, both ends kept. Always shorter, so the caller's

@@ -118,6 +118,49 @@ final class RecipeScopeTests: XCTestCase {
         XCTAssertEqual(l.environment, ["DXMT_ALLOW_CROSS_PROCESS_SWAPCHAIN": "1"])
     }
 
+    func testGameRendererFollowsRecipeChangesEvenWhenVariablesStayTheSame() throws {
+        var game = try recipe("""
+        {"id":"one","title":"One","kind":"game","optIn":true,"steps":[]}
+        """)
+        var settings = BottleSettings(name: "t", engineID: "e")
+        settings.recipes = [game.id]
+        settings.renderer = .dxmt
+        settings.rendererExplicit = true
+        settings.gameRenderers["two"] = .wined3d
+
+        game.gameRenderer = .d3dmetal
+        XCTAssertEqual(Recipe.syncScopedEnvironment(of: game, in: &settings), [])
+        XCTAssertTrue(Recipe.syncGameRenderer(of: game, in: &settings))
+        XCTAssertEqual(settings.gameRenderers[game.id], .d3dmetal)
+        XCTAssertFalse(Recipe.syncGameRenderer(of: game, in: &settings), "no save on an unchanged launch")
+        game.gameRenderer = .dxvk
+        XCTAssertTrue(Recipe.syncGameRenderer(of: game, in: &settings))
+        XCTAssertEqual(settings.gameRenderers[game.id], .dxvk)
+        game.gameRenderer = nil
+        XCTAssertTrue(Recipe.syncGameRenderer(of: game, in: &settings))
+        XCTAssertFalse(Recipe.syncGameRenderer(of: game, in: &settings))
+        XCTAssertEqual(settings.gameRenderers, ["two": .wined3d])
+        XCTAssertEqual(settings.renderer, .dxmt)
+        XCTAssertTrue(settings.rendererExplicit)
+    }
+
+    func testGameRendererFollowsTheEnvironmentsRoute() throws {
+        let game = try recipe("""
+        {"id":"one","title":"One","kind":"game","gameRenderer":"d3dmetal","steps":[],
+         "previewRoute":{"engine":"arm64-b-r1","gameRenderer":"dxvk","steps":[]}}
+        """)
+        var settings = BottleSettings(name: "t", engineID: "arm64-b-r2")
+        settings.recipes = [game.id]
+        settings.gameRenderers[game.id] = .d3dmetal
+        let route = game.routed(onEngine: settings.engineID)
+        XCTAssertTrue(Recipe.syncGameRenderer(of: route, in: &settings))
+        XCTAssertEqual(settings.gameRenderers[game.id], .dxvk)
+        settings.engineID = "x64-a-r1"
+        let base = game.routed(onEngine: settings.engineID)
+        XCTAssertTrue(Recipe.syncGameRenderer(of: base, in: &settings))
+        XCTAssertEqual(settings.gameRenderers[game.id], .d3dmetal)
+    }
+
     func testAPinsCopyFollowsOnlyWhereItHoldsTheRecipesOldValue() throws {
         let game = try recipe("""
         {"id": "some-game", "kind": "game", "title": "Some Game", "requires": [], "renderer": null,

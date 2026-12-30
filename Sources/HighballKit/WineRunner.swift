@@ -131,8 +131,10 @@ public struct WineRunner: Sendable {
         }
     }
 
+    /// `power` is probed at the call by default; tests pass their own.
     static func launchHeader(engine: InstalledEngine, bottle: Bottle, renderer: Renderer,
-                             env: [String: String], args: [String]) -> String {
+                             env: [String: String], args: [String],
+                             power: PowerState = .current()) -> String {
         var out = "# gin \(engine.id) bottle=\(bottle.name) renderer=\(renderer)\n"
         out += "# wine \(redactedForReport(args).joined(separator: " "))\n"
         out += "# sync=\(Self.effectiveSync(env: env, settings: bottle.settings))"
@@ -146,6 +148,9 @@ public struct WineRunner: Sendable {
         }
         // The Mac's output rate: a sound report is unanswerable without it (highball#127).
         if let audio = AudioOutput.headerLine(sampleRate: AudioOutput.defaultOutputSampleRate()) { out += audio }
+        // Battery or power adapter, and Low Power Mode: a report of lag only when unplugged is
+        // unanswerable without them (highball#978).
+        out += power.headerLine
         for key in ["WINEDLLPATH_PREPEND", "WINEDLLOVERRIDES", "ROSETTA_ADVERTISE_AVX", "MTL_HUD_ENABLED", "CX_FWD_COMPAT_GL_CTX", "DXVK_CONFIG_FILE", "DXVK_LOG_PATH", "DXVK_CONFIG", "VKD3D_SHADER_MODEL", "VKD3D_FEATURE_LEVEL", "VKD3D_CONFIG", "VKD3D_SHADER_CACHE_PATH", "LSFGM_MULTIPLIER", "LSFGM_PACING_MODE", "LSFGM_FLOW_SCALE", "LSFGM_DLL_PATH"] {
             if let value = env[key] { out += "# \(key)=\(value)\n" }
         }
@@ -457,11 +462,7 @@ public struct WineRunner: Sendable {
         // A pin's own mode is a preference recorded by a recipe or a person, not a demand: when
         // this engine cannot run it, the environment's mode applies (and degrades in turn if it
         // must), with a note, rather than a launch that dies before Wine (#61).
-        var renderer = pin.renderer
-        if let wanted = renderer, let why = wanted.unavailableReason(in: engine) {
-            onOutput?("note: \(pin.name) asks for \(Renderer.displayName(wanted)), but \(why) Using the environment's mode.")
-            renderer = nil
-        }
+        let renderer = pin.renderer?.ifAvailable(in: engine, for: pin.name) { onOutput?("note: \($0)") }
         // cwd = the exe's folder, as a Windows shortcut would — games with relative asset paths need it.
         // Wine gets the path through the link by its Windows name, since that path has no Mac side.
         let throughLink = exe.path != named.path
@@ -589,8 +590,7 @@ public struct WineRunner: Sendable {
     /// exits. Nil when no client runs.
     public func forwardToRunningSteam(_ arguments: [String], onOutput: (@Sendable (String) -> Void)? = nil) async throws -> LaunchResult? {
         guard steamIsRunning() else { return nil }
-        let steam = bottle.driveC.appending(path: "Program Files (x86)/Steam/steam.exe")
-        return try await start(steam, arguments: arguments, onOutput: onOutput)
+        return try await start(SteamLibrary.steamExecutable(of: bottle), arguments: arguments, onOutput: onOutput)
     }
 
     /// If a Steam client is already running in the bottle, asks it to show its window and
@@ -603,8 +603,7 @@ public struct WineRunner: Sendable {
     /// be running. Verified 2026-09-03: silent instance, open/main, Steam window up in seconds.
     public func showRunningSteam(onOutput: (@Sendable (String) -> Void)? = nil) async throws -> LaunchResult? {
         guard steamIsRunning() else { return nil }
-        let steam = bottle.driveC.appending(path: "Program Files (x86)/Steam/steam.exe")
-        return try await start(steam, arguments: ["steam://open/main"], onOutput: onOutput)
+        return try await start(SteamLibrary.steamExecutable(of: bottle), arguments: ["steam://open/main"], onOutput: onOutput)
     }
 
     public func kill() throws -> [pid_t] {

@@ -38,7 +38,9 @@ public struct LibraryItem: Identifiable, Sendable, Hashable {
     public let pinID: UUID?
     public let artworkTall: URL?
     public let artworkWide: URL?
-    /// Dedup leftovers: other bottles holding the same Steam game (detail view only).
+    /// Dedup leftovers: the other bottles holding a copy of the same game. The game page reads
+    /// them, and so does whose a Steam game is (AppState.steamOwners), which looks among every
+    /// copy's Steam accounts.
     public let otherBottles: [String]
     /// Steam updates belong to a particular copy. Another environment can already be ready.
     private let steamUpdates: Set<String>
@@ -67,6 +69,14 @@ public struct LibraryItem: Identifiable, Sendable, Hashable {
 
     public var needsSteamUpdate: Bool { bottleName.map(steamUpdates.contains) ?? false }
     public var readyOnWindows: Bool { installed && !needsSteamUpdate }
+
+    /// The game page's picture links in the order to try them, without missing ones or repeats:
+    /// the wide art the page shows first, then the store page's header, then the tall art. A link
+    /// that fails to load gives way to the next one (GameMediaGallery), as the cover's do (CoverArt).
+    public func galleryArtwork(storeHeader: URL?) -> [URL] {
+        var seen = Set<URL>()
+        return [artworkWide, storeHeader, artworkTall].compactMap { $0 }.filter { seen.insert($0).inserted }
+    }
 
     /// Installed in either build, including a Windows copy waiting for a Steam update.
     public var installedAnywhere: Bool { installed || installedOnMac }
@@ -463,6 +473,37 @@ public enum LibraryIndex {
         return items.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
+    /// The database id of the game whose install folder holds a program started on its own, so the
+    /// program gets the variables Play gives that game (highball#371: a game's launcher, or its
+    /// exe started with Run a Windows program, went without them). `folders` pairs each library
+    /// game's folder in the program's environment with its database id. Links are resolved and
+    /// case is ignored, as the Mac's disks compare names, and a folder counts whole, so "Foo" does
+    /// not hold "Foo Old/x.exe". When several folders hold the program the deepest one wins, and
+    /// two games sharing that folder leave the program without either, since nothing tells which
+    /// of them it belongs to.
+    public static func game(holding program: URL, among folders: [(folder: URL, gameID: String)]) -> String? {
+        func key(_ url: URL) -> String {
+            let path = url.standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
+            return path.hasSuffix("/") ? path : path + "/"
+        }
+        // The folder the program sits in, resolved, rather than the file: a program reached
+        // through a link in the game's folder still sits there.
+        let place = key(program.deletingLastPathComponent())
+        let holding = folders.map { (key($0.folder), $0.gameID) }.filter { $0.0 != "/" && place.hasPrefix($0.0) }
+        guard let deepest = holding.map(\.0.count).max() else { return nil }
+        let games = Set(holding.filter { $0.0.count == deepest }.map(\.1))
+        return games.count == 1 ? games.first : nil
+    }
+
+    /// The database game whose variables a program's launch carries: its own row when the library
+    /// matches it to one (highball#486), else the game whose folder holds it (highball#371). The
+    /// folders are only gathered when the program has no row, since that reads the disk.
+    public static func gameForVariables(ownRow: String?, program: URL,
+                                        folders: () -> [(folder: URL, gameID: String)]) -> String? {
+        if let ownRow { return ownRow }
+        return game(holding: program, among: folders())
+    }
+
     /// What an environment holds, for its card in Settings: every Steam game installed in it,
     /// whether or not the library homes that game's tile there (one tile per game, highball#264),
     /// plus the programs and Epic games that live in it. Games the account owns but has not
@@ -689,6 +730,21 @@ public struct LibraryStore: Sendable {
             shape.displays = all
         }
         save(shape)
+    }
+
+    /// Makes `bottle` the environment a game plays in from now on, the one the player chose for it in the engine ask:
+    /// an environment already on the right engine, or the new one made for the game. The library homes a game where it
+    /// was last played (LibraryIndex.build), so without this record the tile, the game page and the next Play went
+    /// back to the environment the player had just left (highball#537 for the first, highball-db#983 for the new one).
+    /// Choosing is not playing: the date stays the record's own, else the one the library shows (`shownLastPlayed`,
+    /// Steam's for a game Highball never launched), and only a game with neither gets `now`, since a record needs one.
+    @discardableResult
+    public func makeHome(id: String, bottle: String, shownLastPlayed: Date? = nil, now: Date = Date()) -> PlayRecord {
+        var shape = loadShape()
+        let record = PlayRecord(lastPlayedAt: shape.items[id]?.lastPlayedAt ?? shownLastPlayed ?? now, bottle: bottle)
+        shape.items[id] = record
+        save(shape)
+        return record
     }
 
     public func recordPlay(id: String, bottle: String?, date: Date = Date()) {

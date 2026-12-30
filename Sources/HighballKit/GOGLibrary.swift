@@ -28,8 +28,13 @@ extension GOGStore {
         public var artworkTall: URL? {
             steamAppID.map { URL(string: "https://cdn.akamai.steamstatic.com/steam/apps/\($0)/library_600x900.jpg")! } ?? gogVerticalCover
         }
+        /// GOG's own wide art first, Steam's header only when GOG has none. The Steam links built
+        /// from an app id are the store's legacy ones, which 404 for some newer Steam games
+        /// (highball-db#1769), while GOG's art comes from the release gamesdb describes. The cover
+        /// still starts from Steam's capsule (artworkTall), so this is its fallback and the game
+        /// page's first picture.
         public var artworkWide: URL? {
-            steamAppID.map { URL(string: "https://cdn.akamai.steamstatic.com/steam/apps/\($0)/header.jpg")! } ?? gogWide
+            gogWide ?? steamAppID.map { URL(string: "https://cdn.akamai.steamstatic.com/steam/apps/\($0)/header.jpg")! }
         }
     }
 
@@ -121,11 +126,23 @@ extension GOGStore {
                     listsMac: systems.contains("osx"))
     }
 
+    private func cachedRelease(_ id: String) -> CachedRelease? {
+        (try? JSONDecoder.highball.decode([String: CachedRelease].self, from: Data(contentsOf: libraryCacheFile)))?[id]
+    }
+
+    /// Match an installed game as its library tile does, without a network request on launch.
+    public func databaseEntry(for game: InstalledGame, in db: GameDB) -> GameDBEntry? {
+        let meta = Self.lastSeenOwnedGames(home: paths.home).first { $0.id == game.id }
+        let steamID = meta?.steamAppID ?? cachedRelease(game.id)?.game?.steamAppID
+        let item = LibraryItem(source: .gog, id: "gog:\(game.id)", title: meta?.title ?? game.title, bottleName: nil,
+                               installed: true, gogID: game.id, gogSteamAppID: steamID)
+        return db.entry(for: item)
+    }
+
     /// Looks up games the account may not list (an installed game from an offline installer while
     /// signed out): gamesdb answers without a token.
     public func game(_ id: String) -> Game? {
-        if let cached = (try? JSONDecoder.highball.decode([String: CachedRelease].self, from: Data(contentsOf: libraryCacheFile)))?[id],
-           cached.fetched > Date().addingTimeInterval(-7 * 86_400) {
+        if let cached = cachedRelease(id), cached.fetched > Date().addingTimeInterval(-7 * 86_400) {
             return cached.game
         }
         return (try? Self.fetch(Self.releaseRequest(id, certificate: nil, token: nil))).flatMap { Self.parseRelease(id: id, data: $0) }

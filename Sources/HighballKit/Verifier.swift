@@ -42,12 +42,12 @@ public struct Verifier {
     /// `gameEnvironment` is what the game's recipe scoped to it (highball#198), so a verdict is
     /// taken with the variables Play would give the game, not the bottle-wide ones alone.
     public func run(game: SteamGame, renderer: Renderer, runSeconds: Int = 90, gameEnvironment: [String: String] = [:], log: (@Sendable (String) -> Void)? = nil) async throws -> VerifyOutcome {
-        // Wine processes show Windows-style command lines (backslashes); cover both separators.
-        let markers = ["steamapps/common/\(game.installdir)/", "steamapps\\common\\\(game.installdir)\\"]
-        func gameAlive() -> Bool {
-            let ps = SessionWatch.currentProcessList()
-            return markers.contains { ps.contains($0) }
-        }
+        // The game by its command line, in both separators Wine uses, or by the folder it works in
+        // (a launcher that starts it and exits, a bare relaunch), as Play recognises it.
+        let watch = GameWatch(rule: GameProcessRule(markers: SessionWatch.markers(installdir: game.installdir),
+                                                    folders: SessionWatch.folders(game.installFolder)),
+                              prefix: bottle.url)
+        func gameAlive() -> Bool { watch.runs(in: watch.look()) }
         // Keep the display awake for the whole observation (screenshots of a sleeping display are black).
         let caffeinate = Process()
         caffeinate.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
@@ -60,7 +60,7 @@ public struct Verifier {
         try? await Task.sleep(for: .seconds(8))
 
         let runner = WineRunner(paths: paths, engine: engine, bottle: bottle)
-        let steam = bottle.driveC.appending(path: "Program Files (x86)/Steam/steam.exe")
+        let steam = SteamLibrary.steamExecutable(of: bottle)
         log?("[\(game.name)] launching via silent Steam (\(renderer.rawValue))…")
         // DXMT at info level writes its per-process log like DXVK does; those files, and when
         // they were written, are what attributes the verdict.

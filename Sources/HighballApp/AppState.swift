@@ -193,7 +193,7 @@ final class AppState {
     func setRendererOverride(_ renderer: Renderer?, for id: String) {
         libraryStore.setRendererOverride(renderer, for: id)
         libraryOverrides = libraryStore.rendererOverrides()
-        appendLog(renderer.map { "\(id): graphics mode set to \($0.rawValue) for this game" } ?? "\(id): graphics mode back to the environment's")
+        appendLog(renderer.map { "\(id): graphics mode set to \($0.rawValue) for this game" } ?? "\(id): per-game graphics mode choice cleared")
     }
 
     /// A game whose last run asked Windows for a fullscreen size this Mac never switched to.
@@ -226,7 +226,9 @@ final class AppState {
             modesetTrial = ModesetTrial(itemID: item.id, title: item.title)
             return
         }
-        let current = record.renderer.flatMap(Renderer.init(rawValue:)) ?? rendererOverride(for: item) ?? bottle.settings.renderer
+        let current = record.renderer.flatMap(Renderer.init(rawValue:))
+            ?? bottle.settings.launchRenderer(for: gameDB.entry(for: item), gameOverride: rendererOverride(for: item))
+            ?? bottle.settings.renderer
         let next = Renderer.suggestion(after: current, d3dmetalAvailable: engine.rendererDir("d3dmetal") != nil,
                                        vkd3dAvailable: engine.rendererDir("vkd3d") != nil)
         rendererTrial = RendererTrial(itemID: item.id, title: item.title, current: current, next: next)
@@ -412,21 +414,41 @@ final class AppState {
     }
 
     /// Whose a Steam game is, as far as this Mac can tell (SteamAccounts.owners), among the
-    /// accounts of its environment's Steam; every one of them when there is no sign (`.unknown`).
-    /// nil with fewer than two accounts across this Mac, for a game outside an environment
-    /// (Steam for Mac's) and for one that is not Steam's.
+    /// accounts of the Steams that hold it (steamAccounts(for:)), with every copy's installer;
+    /// every one of those accounts when there is no sign (`.unknown`). nil with fewer than two
+    /// accounts across this Mac, when no Steam holding it has an account yet, and for a game that
+    /// is not Steam's. Runs for every tile while the library's account filter is on, so it unions
+    /// the cached id sets instead of building account lists.
     func steamOwners(for item: LibraryItem) -> SteamAccounts.Owners? {
-        guard item.source == .steam, steamAccountIDs.count > 1, let appID = item.steamAppID,
-              let present = item.bottleName.flatMap({ steamAccountIDsByBottle[$0] }), !present.isEmpty else { return nil }
-        return SteamAccounts.owners(appID: appID, installedBy: steamInstaller(for: item), added: steamAddedBy,
+        guard item.source == .steam, steamAccountIDs.count > 1, let appID = item.steamAppID else { return nil }
+        let homes = steamHomes(for: item)
+        let present = homes.reduce(into: Set<UInt64>()) { $0.formUnion(steamAccountIDsByBottle[$1] ?? []) }
+        guard !present.isEmpty else { return nil }
+        let installers = Set(homes.compactMap { steamInstallers[$0]?[appID] })
+        return SteamAccounts.owners(appID: appID, installedBy: installers, added: steamAddedBy,
                                     chosen: steamBook.chosen, present: present)
     }
 
-    /// Who installed a Steam game: its own environment's record first (a second copy elsewhere
-    /// may have another installer), else any environment's.
+    /// The environments holding a Steam game: the tile's own first, then its other copies'.
+    func steamHomes(for item: LibraryItem) -> [String] {
+        ([item.bottleName].compactMap { $0 } + item.otherBottles).reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
+    }
+
+    /// The accounts of the Steams that hold a game (SteamAccounts.accounts(in:byBottle:)): what
+    /// the Account row offers and whose games the library's account filter looks among.
+    func steamAccounts(for item: LibraryItem) -> [SteamAccount] {
+        SteamAccounts.accounts(in: steamHomes(for: item), byBottle: steamAccountsByBottle)
+    }
+
+    /// Who installed a Steam game, for its page (SteamAccounts.installer(among:known:)): the
+    /// install records of the copies in steamHomes order, the tile's own first, then any other
+    /// environment's by name, so the page names the same account at every launch.
     func steamInstaller(for item: LibraryItem) -> UInt64? {
         guard let appID = item.steamAppID else { return nil }
-        return item.bottleName.flatMap { steamInstallers[$0]?[appID] } ?? steamInstallers.values.lazy.compactMap { $0[appID] }.first
+        let homes = steamHomes(for: item)
+        let others = steamInstallers.keys.filter { !homes.contains($0) }.sorted()
+        let known = homes.reduce(into: Set<UInt64>()) { $0.formUnion(steamAccountIDsByBottle[$1] ?? []) }
+        return SteamAccounts.installer(among: (homes + others).compactMap { steamInstallers[$0]?[appID] }, known: known)
     }
 
     /// The player's own answer to whose a game is; nil goes back to Highball's guess.
@@ -741,7 +763,8 @@ final class AppState {
             var settings = bottle.settings
             let moved = HighballKit.Recipe.scopeLeakedEnvironment(of: recipe, in: &settings)
             let synced = HighballKit.Recipe.syncScopedEnvironment(of: recipe, in: &settings)
-            if !moved.isEmpty || !synced.isEmpty {
+            let rendererChanged = HighballKit.Recipe.syncGameRenderer(of: recipe, in: &settings)
+            if !moved.isEmpty || !synced.isEmpty || rendererChanged {
                 bottle.settings = settings
                 try? bottle.save()
                 if !moved.isEmpty {
@@ -751,52 +774,6 @@ final class AppState {
                     appendLog("\(item.title): the fix's variables now match the database (\(synced.joined(separator: ", "))).")
                 }
                 refresh()
-            }
-        }
-        // The mode this launch will run with, whoever chose it: the caller, the row (unless the
-        // environment's mode is an explicit choice), a pinned program's own, or the environment.
-        // An engine that cannot run it must not be found out by Wine (#61: a fix recipe had set
-        // D3DMetal on a bottle whose engine had no licence accepted, and every launch in it
-        // died with "missing renderer"). A licence is asked for here, once, in context; a mode
-        // the engine simply lacks degrades to one it has, and the log says so.
-        // The game's own mode is part of what this launch asks for, so every path below carries
-        // it: the Steam restart check, the launch after a fix recipe, Epic (highball-db#195).
-        var renderer = Renderer.launchRequest(requested: renderer, gameOverride: rendererOverride(for: item),
-                                              nativeVulkan: gameDB.entry(for: item)?.nativeVulkan == true)
-        if let engine = engine(for: bottle) {
-            let entry = gameDB.entry(for: item)
-            let pinMode = item.pinID.flatMap { id in bottle.settings.pins.first { $0.id == id }?.renderer }
-            var wanted = Renderer.choose(requested: renderer, gameOverride: rendererOverride(for: item), row: entry?.effectiveRenderer(),
-                                         environmentExplicit: bottle.settings.rendererExplicit, pin: pinMode,
-                                         environment: bottle.settings.renderer, nativeVulkan: entry?.nativeVulkan == true)
-            // A program that needs Direct3D 12 cannot run on DXMT, DXVK or Wine's Direct3D, so a
-            // mode that has it takes over before the launch, and the log says so (Farming
-            // Simulator 22 stopped at "Shader model 6.0 is required" on DXMT, highball#139;
-            // Unreal 5 titles stop before their menu, highball#138). A per-game choice and a
-            // row's verified mode stand; an environment's explicit mode stands too, except for a
-            // program it cannot run at all (Forza Horizon 6 on a DXMT environment, 2026-10-06).
-            if let instead = Renderer.direct3D12TakeOver(chosen: wanted, requested: renderer, gameOverride: rendererOverride(for: item),
-                                                         row: entry?.effectiveRenderer(), environmentExplicit: bottle.settings.rendererExplicit,
-                                                         nativeVulkan: entry?.nativeVulkan == true, engine: engine,
-                                                         programNeedsDirect3D12: { self.programNeedsDirect3D12(item) }) {
-                let kept = bottle.settings.rendererExplicit ? " \(bottle.name) keeps \(GamePageCopy.plainName(wanted)) for everything else." : ""
-                appendLog("\(item.title) needs Direct3D 12 and \(GamePageCopy.plainName(wanted)) has none, playing with \(GamePageCopy.plainName(instead)).\(kept)")
-                wanted = instead
-                renderer = instead
-            }
-            switch wanted.availability(in: engine) {
-            case .available:
-                break
-            case .needsLicence:
-                pendingD3DMetal = (item, bottle, engine)
-                return
-            case .notShipped, .needsMacOS:
-                // The mode the game's recipe names comes first: the per-game mode a player chose on another route
-                // follows the game to an engine that lacks it (D3DMetal, on the native arm64 line).
-                let named = fixRecipe(for: item)?.renderer.flatMap { $0.availability(in: engine) == .available ? $0 : nil }
-                let instead = named ?? Renderer.fallback(for: wanted, in: engine)
-                appendLog("\(item.title): \(wanted.unavailableReason(in: engine) ?? "") Playing with \(GamePageCopy.plainName(instead)).")
-                renderer = instead
             }
         }
         // An opt-in fix is the owner's call from the page, never Play's: it helps some Macs and
@@ -902,25 +879,75 @@ final class AppState {
         }
     }
 
-    private func launch(_ item: LibraryItem, in bottle: Bottle, renderer: Renderer? = nil) {
+    private func launch(_ item: LibraryItem, in bottle: Bottle, renderer requested: Renderer? = nil) {
+        // Resolve against the bottle after a fix has run. The first launch then sees the
+        // same game mode as later ones, and a skipped or failed fix contributes no new mode.
+        // An engine that cannot run it must not be found out by Wine (#61: a fix recipe had set
+        // D3DMetal on a bottle whose engine had no licence accepted, and every launch in it
+        // died with "missing renderer"). A licence is asked for here, once, in context; a mode
+        // the engine simply lacks degrades to one it has, and the log says so.
+        let entry = gameDB.entry(for: item)
+        let gameOverride = rendererOverride(for: item)
+        let pinned = item.pinID.flatMap { id in bottle.settings.pins.first { $0.id == id } }
+        let pinMode = pinned?.renderer
+        // `renderer` is the request, `handed` the mode Play decided, the row's included (PlayMode). Every store was
+        // given `renderer`, so a row's mode reached the game page and the licence ask and never a launch but Steam's,
+        // which works the row out itself by app id. PlayMode.given(to:) says which one each launch gets.
+        var renderer = bottle.settings.launchRenderer(for: entry, requested: requested, gameOverride: gameOverride, pin: pinMode)
+        var handed = renderer
+        if let engine = engine(for: bottle) {
+            // A program that needs Direct3D 12 cannot run on DXMT, DXVK or Wine's Direct3D, so a
+            // mode that has it takes over before the launch, and the log says so (Farming
+            // Simulator 22 stopped at "Shader model 6.0 is required" on DXMT, highball#139;
+            // Unreal 5 titles stop before their menu, highball#138). A per-game choice and a
+            // row's verified mode stand; an environment's explicit mode stands too, except for a
+            // program it cannot run at all (Forza Horizon 6 on a DXMT environment, 2026-10-06).
+            let mode = bottle.settings.playMode(for: entry, requested: requested, gameOverride: gameOverride, pin: pinMode,
+                                                engine: engine, programNeedsDirect3D12: { self.programNeedsDirect3D12(item) })
+            if case let .direct3D12(replacing) = mode.reason {
+                let kept = bottle.settings.rendererExplicit ? " \(bottle.name) keeps \(GamePageCopy.plainName(replacing)) for everything else." : ""
+                appendLog("\(item.title) needs Direct3D 12 and \(GamePageCopy.plainName(replacing)) has none, playing with \(GamePageCopy.plainName(mode.wanted)).\(kept)")
+            }
+            renderer = mode.request
+            handed = mode.handed
+            switch mode.wanted.availability(in: engine) {
+            case .available:
+                break
+            case .needsLicence:
+                pendingD3DMetal = D3DMetalAsk(item: item, engine: engine, reason: mode.reason,
+                                              programNeedsDirect3D12: { self.programNeedsDirect3D12(item) })
+                return
+            case .notShipped, .needsMacOS:
+                // The mode the game's recipe names comes first: the per-game mode a player chose on another route
+                // follows the game to an engine that lacks it (D3DMetal, on the native arm64 line).
+                let named = [bottle.settings.launchRenderer(for: entry, pin: pinMode), fixRecipe(for: item)?.renderer]
+                    .compactMap { $0 }.first { $0.availability(in: engine) == .available }
+                let instead = named ?? Renderer.fallback(for: mode.wanted, in: engine)
+                appendLog("\(item.title): \(mode.wanted.unavailableReason(in: engine) ?? "") Playing with \(GamePageCopy.plainName(instead)).")
+                renderer = instead
+                handed = instead
+            }
+        }
         recordPlay(item)
         if !FunnelLog.records(in: paths.logs).contains(where: { $0.event == .firstLaunch }) { funnel(.firstLaunch) }
+        let playsAsGOGGame = pinned.map { gogItem(standingFor: $0, in: bottle) != nil } ?? false
+        let given = PlayMode.given(to: item.source, playsAsGOGGame: playsAsGOGGame, request: renderer, handed: handed)
         switch item.source {
         case .steam:
             guard let game = (gamesByBottle[bottle.name] ?? []).first(where: { $0.appid == item.steamAppID }) else { return }
-            launchGame(game, in: bottle, renderer: renderer)
+            launchGame(game, in: bottle, renderer: given)
         case .epic:
             guard let game = epicOwned.first(where: { $0.app_name == item.epicAppName }) else { return }
-            epicPlay(game, in: bottle, renderer: renderer,
+            epicPlay(game, in: bottle, renderer: given,
                      throughEpicLauncherStandIn: fixRecipe(for: item)?.requires?.contains("rockstar") == true)
         case .gog:
-            gogPlay(item, in: bottle, renderer: renderer)
+            gogPlay(item, in: bottle, renderer: given)
         case .pin:
-            guard let pin = bottle.settings.pins.first(where: { $0.id == item.pinID }) else { return }
-            launch(pin: pin.launching(with: renderer), in: bottle)
+            guard let pin = pinned else { return }
+            launch(pin: pin.launching(with: given), in: bottle)
         case .battlenet:
             guard let game = battleNetGame(for: item, in: bottle.name) else { return }
-            launchBattleNetGame(game, item: item, in: bottle, renderer: renderer)
+            launchBattleNetGame(game, item: item, in: bottle, renderer: given)
         }
     }
 
@@ -947,9 +974,7 @@ final class AppState {
                 self.steamOwnedLibraryLoaded = true
                 if accountsByBottle != self.steamAccountsByBottle {
                     self.steamAccountsByBottle = accountsByBottle
-                    var seen = Set<UInt64>()
-                    self.steamAccounts = accountsByBottle.values.joined().filter { seen.insert($0.id).inserted }
-                        .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+                    self.steamAccounts = SteamAccounts.everyAccount(byBottle: accountsByBottle)
                 }
                 if early != self.steamEarlyArrivals { self.steamEarlyArrivals = early }
                 self.noteNewSteamGames(owned.mapValues { Set($0.map(\.appid)) }, signedIn: signedIn)
@@ -1005,7 +1030,7 @@ final class AppState {
         let runner = WineRunner(paths: paths, engine: engine, bottle: bottle)
         // The recipe's own Steam pin carries the environment Steam's window needs (sync off);
         // a plain one stands in when the bottle has none.
-        let steam = bottle.driveC.appending(path: "Program Files (x86)/Steam/steam.exe")
+        let steam = SteamLibrary.steamExecutable(of: bottle)
         var pin = bottle.settings.pins.first(where: isSteamUI)
             ?? Pin(name: "Steam", path: Pin.storagePath(for: steam, driveC: bottle.driveC))
         pin.arguments.append(url)
@@ -1035,6 +1060,12 @@ final class AppState {
         libraryStore.recordPlay(id: item.id, bottle: item.bottleName)
         libraryPlays[item.id] = LibraryStore.PlayRecord(lastPlayedAt: Date(), bottle: item.bottleName)
         rebuildLibrary()
+    }
+
+    /// The environment the player chose for a game in the engine ask becomes its home (LibraryStore.makeHome), so the
+    /// tile, the game page and Play go there from now on. Not a play: the date the library shows stays.
+    private func makeHome(_ item: LibraryItem, in environment: String) {
+        libraryPlays[item.id] = libraryStore.makeHome(id: item.id, bottle: environment, shownLastPlayed: item.lastPlayed)
     }
 
     // Custom covers (Phase 3): local images only, chosen by the user.
@@ -1451,6 +1482,13 @@ final class AppState {
         (try? engineStore.engine(bottle.settings.engineID)) ?? defaultEngine
     }
 
+    /// The manifest of a bottle's engine among the engines already read, nil when it is not installed. For a view, which
+    /// must not read the disk: the engine ask names the revision from it when both engines share a line, and names the
+    /// engine an environment that already fits is on.
+    func installedManifest(for bottle: Bottle) -> EngineManifest? {
+        engines.first { $0.id == bottle.settings.engineID }?.manifest
+    }
+
     /// The engine new bottles get and the sidebar shows: the one the bundled manifest names when
     /// it is installed, else the newest installed (numeric-aware id order). Without this, an
     /// engine update would leave two engines side by side and `engines.first` would keep
@@ -1841,9 +1879,12 @@ final class AppState {
         }
     }
 
-    /// The environment new games go into: the one named Games, else the first.
+    /// The environment new games go into: the one named Games, else the first with Steam, else the
+    /// first. A Steam in Program Files (x86) is looked for before one its installer put in Program
+    /// Files (highball#695), so the environment whose Steam was the one found before keeps the role.
     var defaultBottle: Bottle? {
         bottles.first { $0.name == Self.defaultEnvironmentName }
+            ?? bottles.first { steamInstalled(in: $0) && !SteamLibrary.isInProgramFiles($0) }
             ?? bottles.first { steamInstalled(in: $0) }
             ?? bottles.first
     }
@@ -1884,25 +1925,32 @@ final class AppState {
     /// record alone said Open over an EA app whose install had been stopped or rolled back, and
     /// the tile then only ever started a missing program and never offered the installer again
     /// (highball#861). A recorded launcher whose program is gone installs again from its tile.
+    /// A Steam its installer put in Program Files has no record when 0.10.30 to 0.10.32 installed it:
+    /// the install ended with "Steam wasn't installed" and saved neither the recipe nor its pin
+    /// (highball#695). It counts as installed when the library card says so (`steamInstalled`), and
+    /// the tile opens it instead of running the installer over a working client. A Steam in (x86)
+    /// decides by its record, as before.
     func installedLauncherPin(_ id: String, short: String, in bottle: Bottle) -> Pin? {
-        guard bottle.settings.recipes.contains(id),
-              let pin = bottle.settings.pins.first(where: { $0.name.lowercased().hasPrefix(short.lowercased().prefix(5)) }),
-              FileManager.default.fileExists(atPath: pin.executableURL(driveC: bottle.driveC).path) else { return nil }
-        return pin
+        if bottle.settings.recipes.contains(id),
+           let pin = bottle.settings.pins.first(where: { $0.name.lowercased().hasPrefix(short.lowercased().prefix(5)) }),
+           FileManager.default.fileExists(atPath: pin.executableURL(driveC: bottle.driveC).path) { return pin }
+        if id == "steam", SteamLibrary.isInProgramFiles(bottle), steamInstalled(in: bottle) {
+            return Pin(name: "Steam", path: Pin.storagePath(for: SteamLibrary.steamExecutable(of: bottle), driveC: bottle.driveC))
+        }
+        return nil
     }
 
     func installSteam() {
         guard let bottle = defaultBottle else { makeDefaultEnvironment(); return }
-        let steam = bottle.driveC.appending(path: "Program Files (x86)/Steam/steam.exe")
         if steamInstalled(in: bottle) {   // already there: open it, never run the installer again
-            launch(pin: Pin(name: "Steam", path: Pin.storagePath(for: steam, driveC: bottle.driveC)), in: bottle)
+            launch(pin: Pin(name: "Steam", path: Pin.storagePath(for: SteamLibrary.steamExecutable(of: bottle), driveC: bottle.driveC)), in: bottle)
             return
         }
         applyRecipe("steam", to: bottle, then: DoneState(
             title: L("Steam is installed"), ctaTitle: L("Open Steam"),
             cta: { [weak self] in
                 guard let self, let fresh = self.bottles.first(where: { $0.name == bottle.name }) else { return }
-                self.launch(pin: Pin(name: "Steam", path: Pin.storagePath(for: steam, driveC: fresh.driveC)), in: fresh)
+                self.launch(pin: Pin(name: "Steam", path: Pin.storagePath(for: SteamLibrary.steamExecutable(of: fresh), driveC: fresh.driveC)), in: fresh)
             }))
     }
 
@@ -1927,15 +1975,18 @@ final class AppState {
     /// Steam counts as installed when its steam.exe is a Windows executable, not merely a file: an
     /// empty or truncated one, the leftover of an interrupted self-update, showed Open Steam and
     /// then a crash alert proposing another graphics mode (highball#245). Now the row offers the
-    /// installer again, which writes a fresh client over it and keeps the rest of the folder.
+    /// installer again, which writes a fresh client over it and keeps the rest of the folder. The
+    /// steam.exe is the one in Program Files (x86), else in Program Files where Steam's installer
+    /// sometimes puts it (SteamLibrary.isInstalled, highball#695).
     func steamInstalled(in bottle: Bottle) -> Bool {
-        PEExportName.isWindowsExecutable(at: bottle.driveC.appending(path: "Program Files (x86)/Steam/steam.exe"))
+        SteamLibrary.isInstalled(in: bottle)
     }
 
     /// A game the row says needs D3DMetal, on an engine where it is not enabled yet: Play asks
     /// once, in context, with the consequence from the row (UX plan §3.5, canvas "Asked in
     /// context"). Nothing downloads; the files are in the engine and accepting flips the flag.
-    var pendingD3DMetal: (item: LibraryItem, bottle: Bottle, engine: InstalledEngine)?
+    /// Its message and its other mode both come from why Play wants D3DMetal (D3DMetalAsk).
+    var pendingD3DMetal: D3DMetalAsk?
 
     /// A launcher whose recipe names another engine (the EA app needs the Wine 11 tree, #60),
     /// about to be installed into an environment on a different Wine build. Nothing downloads
@@ -2118,7 +2169,7 @@ final class AppState {
             // there (2026-10-06, Forza Horizon 6 on an M5 Max). Steam goes in first: its recipe
             // suggests DXMT and its own sync, and the game's recipe applied after it has the last word.
             if item?.source == .steam || (recipe.requires ?? []).contains("steam"),
-               !PEExportName.isWindowsExecutable(at: bottle.driveC.appending(path: "Program Files (x86)/Steam/steam.exe")),
+               !SteamLibrary.isInstalled(in: bottle),
                let steam = Self.recipe("steam") {
                 notes += try await runner.apply(steam, resolve: { Self.recipe($0) }) { line in Task { @MainActor in self.appendLog(line) } }
             }
@@ -2141,7 +2192,16 @@ final class AppState {
                     }
                 }
             }
-            await MainActor.run { self.selectedBottle = name }
+            await MainActor.run {
+                // The game Play started for lives here from now on, carried over or still to install, as with an
+                // environment that fits (useEnvironment). Without the record the library kept it where it was last
+                // played, so the next Play from its page went back to the old environment, and for a preview route
+                // launched it there on the old route without a word (highball-db#983). A home holding no copy yet
+                // counts once this Steam installs the game (LibraryIndex.build). RouteSwitchHomeTests holds the
+                // library side. Nothing tests this call, since the app target has no tests, so keep it here.
+                if let item, item.source == .steam { self.makeHome(item, in: bottle.name) }
+                self.selectedBottle = name
+            }
         }
     }
 
@@ -2184,9 +2244,7 @@ final class AppState {
         // The chosen environment becomes the game's home. The library put the game wherever it was
         // last played, so the next Play went back to the environment on the wrong engine and the
         // same ask came up every time (highball#537).
-        let lastPlayed = libraryPlays[item.id]?.lastPlayedAt ?? Date()
-        libraryStore.recordPlay(id: item.id, bottle: env.name, date: lastPlayed)
-        libraryPlays[item.id] = LibraryStore.PlayRecord(lastPlayedAt: lastPlayed, bottle: env.name)
+        makeHome(item, in: env.name)
         // A Steam game installed where Play started comes along as a clone, as it does into a new
         // environment, instead of being handed to that environment's Steam to download again.
         let source = bottles.first { $0.name == item.bottleName && $0.name != env.name }
@@ -2245,15 +2303,15 @@ final class AppState {
     }
 
     func enableD3DMetalAndPlay() {
-        guard let (item, _, engine) = pendingD3DMetal else { return }
+        guard let pending = pendingD3DMetal else { return }
         pendingD3DMetal = nil
-        acceptGPTK(engine: engine)
-        play(item, renderer: .d3dmetal)   // through play, so a fix recipe still applies
+        acceptGPTK(engine: pending.engine)
+        play(pending.item, renderer: .d3dmetal)   // through play, so a fix recipe still applies
     }
 
     /// The other graphics mode the row recorded as working, when the person declines D3DMetal.
     func playPendingD3DMetal(with renderer: Renderer) {
-        guard let (item, _, _) = pendingD3DMetal else { return }
+        guard let item = pendingD3DMetal?.item else { return }
         pendingD3DMetal = nil
         play(item, renderer: renderer)
     }
@@ -2647,7 +2705,7 @@ final class AppState {
         switch item.source {
         case .steam:
             guard let game = gamesByBottle[bottleName]?.first(where: { $0.appid == item.steamAppID }), !game.installdir.isEmpty else { return nil }
-            folder = game.installFolder ?? bottle.driveC.appending(path: "Program Files (x86)/Steam/steamapps/common/\(game.installdir)", directoryHint: .isDirectory)
+            folder = game.installFolder ?? SteamLibrary.steamFolder(of: bottle).appending(path: "steamapps/common/\(game.installdir)", directoryHint: .isDirectory)
         case .epic:
             folder = item.epicAppName.flatMap { epicInstalls[$0] }.map { URL(fileURLWithPath: $0, isDirectory: true) }
         case .gog:
@@ -2660,6 +2718,24 @@ final class AppState {
         guard let folder else { return nil }
         var isDir: ObjCBool = false
         return FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDir) && isDir.boolValue ? folder : nil
+    }
+
+    /// The install folders of the library's games in an environment, each with its database row's
+    /// id, for a program started there that has no row of its own (LibraryIndex.game(holding:among:),
+    /// highball#371). A game homed in another environment counts by its copy in this one. Programs
+    /// added by hand are not games here: their folder is wherever their file is.
+    func gameFolders(in bottle: Bottle) -> [(folder: URL, gameID: String)] {
+        libraryItems.compactMap { item in
+            guard item.bottleName == bottle.name || item.otherBottles.contains(bottle.name) else { return nil }
+            let folder: URL?
+            switch item.source {
+            case .steam, .epic, .gog: folder = programFolder(for: item.homed(in: bottle.name))
+            case .battlenet: folder = battleNetGame(for: item, in: bottle.name)?.folder
+            case .pin: folder = nil
+            }
+            guard let folder, let id = gameDB.entry(for: item)?.id else { return nil }
+            return (folder, id)
+        }
     }
 
     /// Emulated display mode changes for a program (`DisplayModeEmulation`): the bottle's
@@ -2877,7 +2953,7 @@ final class AppState {
                 // A running client takes the URL and shows its own dialog; with none running the
                 // client starts first, which is what `start` does with a steam:// argument.
                 if (try? await runner.forwardToRunningSteam([url])) == nil {
-                    _ = try? await runner.start(bottle.driveC.appending(path: "Program Files (x86)/Steam/steam.exe"), arguments: [url], renderer: mode)
+                    _ = try? await runner.start(SteamLibrary.steamExecutable(of: bottle), arguments: [url], renderer: mode)
                 }
             }
         case let .epic(appName):
@@ -3051,8 +3127,9 @@ final class AppState {
                     let installs = SteamLibrary.installSignature(of: bottle)
                     await MainActor.run { [self] in self.steamInstallsMayHaveChanged(bottle.name, signature: installs) }
                     // Steam can park a launch on a dialog nobody sees (issue #74).
-                    if let waiting = SteamGameAction.pending(steamRoot: root) {
-                        await MainActor.run { [self] in self.steamIsWaitingForAnAnswer(waiting, in: bottle) }
+                    let waits = SteamGameAction.pending(steamRoot: root)
+                    if !waits.isEmpty {
+                        await MainActor.run { [self] in self.steamIsWaitingForAnAnswer(waits, in: bottle) }
                     }
                 }
                 try? await Task.sleep(for: .seconds(8))
@@ -3078,17 +3155,21 @@ final class AppState {
         }
     }
 
-    /// Launch attempts already reported, so one dialog is mentioned once and not every 8 seconds.
+    /// Waits already reported, so one dialog is mentioned once and not every 8 seconds. Each key
+    /// carries the wait's own time (`Pending.key`), so the same game waiting again after Steam
+    /// restarted, under the same ActionID, is mentioned again.
     @ObservationIgnored private var steamWaitsReported: Set<String> = []
 
     /// Steam stopped a launch and is waiting for the player to answer something in its own window
     /// — usually a publisher licence agreement (issue #74). Nothing is wrong with the game: the
     /// process starts and then sits there, every log is clean, and if the Steam window is behind
     /// another one the dialog is never seen. Say what is happening and put the window in front.
-    func steamIsWaitingForAnAnswer(_ waiting: SteamGameAction.Pending, in bottle: Bottle) {
-        let key = "\(bottle.name)#\(waiting.appID)#\(waiting.actionID)#\(waiting.task)"
-        guard !steamWaitsReported.contains(key) else { return }
-        steamWaitsReported.insert(key)
+    /// `waits` come newest first, and the newest one not mentioned yet is mentioned, so a dialog
+    /// still standing behind a newer one is mentioned at the next poll.
+    func steamIsWaitingForAnAnswer(_ waits: [SteamGameAction.Pending], in bottle: Bottle) {
+        func key(_ wait: SteamGameAction.Pending) -> String { "\(bottle.name)#\(wait.key)" }
+        guard let waiting = waits.first(where: { !steamWaitsReported.contains(key($0)) }) else { return }
+        steamWaitsReported.insert(key(waiting))
         let name = SteamLibrary.games(in: bottle).first { $0.appid == waiting.appID }?.name
         let message = SteamGameAction.message(for: waiting, name: name)
         appendLog(message)
@@ -3099,7 +3180,7 @@ final class AppState {
     /// Brings the bottle's Steam window forward (the running client is asked to show it; with
     /// none running this is a normal Steam start).
     func showSteam(in bottle: Bottle) {
-        let steam = bottle.driveC.appending(path: "Program Files (x86)/Steam/steam.exe")
+        let steam = SteamLibrary.steamExecutable(of: bottle)
         launch(pin: Pin(name: "Steam", path: Pin.storagePath(for: steam, driveC: bottle.driveC)), in: bottle)
     }
 
@@ -3219,32 +3300,37 @@ final class AppState {
 
     func session(forAppID appid: Int) -> GameSession? { runningSessions.first { $0.appid == appid } }
 
-    private func beginSession(_ session: GameSession, processList: String) {
+    private func beginSession(_ session: GameSession, processList: String, processFacts: [ProcessFacts] = []) {
+        // A game whose install folder is known is also followed by its environment's processes,
+        // working directory included, so one its launcher started and left, or one started again
+        // by its bare file name, keeps its session (highball#879, GameWatch, SessionWatch.isGameProcess).
+        let environment = bottles.first { $0.name == session.bottleName }?.url
         runningSessions.append(session)
         appendLog("\(session.title) is running")
         bringForwardWhenItDraws(session)
         moveToChosenDisplay(session)
         if !FunnelLog.records(in: paths.logs).contains(where: { $0.event == .firstGameProcess }) { funnel(.firstGameProcess) }
         sessionWatchers[session.id] = Task.detached { [weak self] in
+            // The game's program names, learned while its folder shows on the command line, so a
+            // relaunch that carries only the file name still counts (SessionWatch.programNames).
+            var watch = GameWatch(session, prefix: environment)
+            let first = SessionWatch.Sighting(ps: processList, processes: processFacts)
+            watch.learn(from: first)
             if let prefix = await self?.discordEnvironmentPrefix(for: session),
-               let env = DiscordSessions.environment(for: session, prefix: prefix, processList: processList) {
+               let env = DiscordSessions.environment(for: session, prefix: prefix, seen: first, names: watch.names) {
                 await self?.rememberDiscordEnvironment(env, for: session)
             }
             // A game that is gone for two consecutive checks has ended; one miss can be a
             // process table read racing a restart (some games relaunch themselves once).
             // Detached: the `ps` behind isAlive must never run on the main thread.
-            // The game's program names, learned while its folder shows on the command line, so a
-            // relaunch that carries only the file name still counts (SessionWatch.programNames).
             var misses = 0
-            var names = SessionWatch.programNames(session, ps: processList)
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(5))
-                let processes = SessionWatch.currentProcessList()
-                names.formUnion(SessionWatch.programNames(session, ps: processes))
-                if SessionWatch.isAlive(session, names: names, ps: processes) {
+                let seen = watch.look()
+                if watch.sees(seen) {
                     misses = 0
                     if let prefix = await self?.discordEnvironmentPrefix(for: session),
-                       let env = DiscordSessions.environment(for: session, prefix: prefix, processList: processes) {
+                       let env = DiscordSessions.environment(for: session, prefix: prefix, seen: seen, names: watch.names) {
                         await self?.rememberDiscordEnvironment(env, for: session)
                     }
                     await self?.startDiscordWatch()
@@ -3389,16 +3475,24 @@ final class AppState {
         if let standing = gogItem(standingFor: pin, in: bottle) {
             let (item, covered) = standing
             appendLog("\(pin.name): playing it as \(item.title) from GOG, for achievements and cloud saves")
-            gogPlay(item, in: bottle, renderer: pin.renderer, as: covered)
+            let mode = bottle.settings.launchRenderer(for: gameDB.entry(for: item), requested: pin.renderer,
+                                                      gameOverride: rendererOverride(for: item))
+            gogPlay(item, in: bottle, renderer: mode, as: covered)
             return
         }
         guard let engine = engine(for: bottle) else { return }
+        // The Programs list can start the pin directly, without going through Play.
+        let item = libraryItems.first { $0.pinID == pin.id }
+        let entry = item.flatMap { gameDB.entry(for: $0) }
+        let mode = bottle.settings.programMode(for: entry, own: pin.renderer, gameOverride: item.flatMap { rendererOverride(for: $0) })
+        let pin = pin.launching(with: mode.renderer)
         // A pinned program's own mode behind an unaccepted licence gets the same ask as a game's
         // (#61); the runner degrades any other mode the engine lacks, with a note.
         if let wanted = pin.renderer ?? Optional(bottle.settings.renderer),
            case .needsLicence = wanted.availability(in: engine),
-           let item = libraryItems.first(where: { $0.pinID == pin.id }) {
-            pendingD3DMetal = (item, bottle, engine)
+           let item {
+            pendingD3DMetal = D3DMetalAsk(item: item, engine: engine, reason: mode.reason,
+                                          programNeedsDirect3D12: { self.programNeedsDirect3D12(item) })
             return
         }
         guard !launchingPins.contains(pin.id) else {
@@ -3411,12 +3505,16 @@ final class AppState {
         // Steam's very first launch bootstraps its client for 15–25 minutes and looks frozen the
         // whole time (#31, #9). Detect it (no CEF dir yet) and show the progress sheet with honest
         // expectations instead of launching silently into what reads as a hang.
-        let steamFirstBoot = isSteamUI(pin) && !FileManager.default.fileExists(
-            atPath: bottle.driveC.appending(path: "Program Files (x86)/Steam/bin/cef").path)
-        let cef = bottle.driveC.appending(path: "Program Files (x86)/Steam/bin/cef")
+        let cef = SteamLibrary.steamFolder(of: bottle).appending(path: "bin/cef")
+        let steamFirstBoot = isSteamUI(pin) && !FileManager.default.fileExists(atPath: cef.path)
         // The database game the library matches this program to keeps its fix's variables, as its
-        // page says, with the program's own winning (highball#486).
-        let gameID = libraryItems.first(where: { $0.pinID == pin.id }).flatMap { gameDB.entry(for: $0)?.id }
+        // page says, with the program's own winning (highball#486). A program with no row of its
+        // own that sits in the folder of a library game in this environment (the game's launcher,
+        // or its exe started with Run a Windows program) gets that game's variables the same way;
+        // its mode stays its own (highball#371).
+        let gameID = LibraryIndex.gameForVariables(ownRow: entry?.id, program: pin.executableURL(driveC: bottle.driveC)) {
+            gameFolders(in: bottle)
+        }
         let gameEnvironment = pin.environment(withGame: bottle.settings.environment(forGame: gameID))
         runBusy(steamFirstBoot ? L("Starting Steam for the first time — it downloads and unpacks its own client") : String(format: L("Starting %@"), pin.name),
                 expected: steamFirstBoot ? L("usually 15–25 minutes; long quiet stretches are normal") : nil,
@@ -3444,10 +3542,28 @@ final class AppState {
                 if shown.crashedEarly { /* the forward exits at once by design; not a crash */ }
                 return
             }
+            // The stop that gives Steam's window sync off would end any program running here, so
+            // a busy environment keeps its server and Steam joins it (highball#862).
             if isSteamUI(pin), bottle.settings.sync != SyncMode.none {
-                try? runner.kill()                      // restart the wineserver so sync=none takes effect
-                try? await Task.sleep(for: .seconds(2))
-                extraEnvironment = ["WINEMSYNC": "0", "WINEESYNC": "0"]
+                // A stop still under way (Quit Steam, a display mode change) would leave a dying
+                // program and its server in view, so the look waits for it as start() does.
+                await PrefixStops.waitUntilStopped(bottle.url)
+                let idle = runner.isIdleApartFromSteamClient()
+                let serverRuns = idle || ProcessTable.liveServer(forPrefix: bottle.url) != nil
+                let liveSync = idle || !serverRuns ? nil : ProcessTable.liveServerSync(forPrefix: bottle.url)
+                switch SteamRestart.windowStart(sync: bottle.settings.sync, idle: idle, serverRuns: serverRuns, liveSync: liveSync) {
+                case .syncOff(let stop):
+                    if stop {
+                        try? runner.kill()                  // restart the wineserver so sync=none takes effect
+                        try? await Task.sleep(for: .seconds(2))
+                    }
+                    extraEnvironment = ["WINEMSYNC": "0", "WINEESYNC": "0"]
+                case .joinsRunningProgram:
+                    let mode = liveSync.map { " (\($0.rawValue))" } ?? ""
+                    await MainActor.run { self.appendLog("Steam's window starts with the environment's sync\(mode) because a program is running there. It may hang until that program quits and Steam is opened again") }
+                case .asIs:
+                    break
+                }
             }
             let extra = extraEnvironment
             var started = pin
@@ -3649,11 +3765,12 @@ final class AppState {
             fail(HighballError.failed(String(format: L("%@ is already running."), String(describing: running.title))))
             return
         }
-        let steam = bottle.driveC.appending(path: "Program Files (x86)/Steam/steam.exe")
+        let steam = SteamLibrary.steamExecutable(of: bottle)
         let entry = gameDB[game.appid]
         // A mode the user set on the environment is respected, as the page promises; the row's
-        // verified mode applies otherwise, and a forced mode (the D3DMetal ask) beats both.
-        let renderer = preferred ?? (bottle.settings.rendererExplicit ? nil : entry?.effectiveRenderer())
+        // verified mode applies otherwise, and a forced mode (the D3DMetal ask) beats both. The
+        // same rule as every other store's launch (PlayMode), with the row found by app id.
+        let renderer = bottle.settings.runnerRenderer(request: preferred, row: entry?.effectiveRenderer())
         // Per-game launch args ride the db (e.g. windowed for legacy CS:GO on macOS 26, #21), then
         // the ones the player set on the game's page (highball#236).
         let extraArgs = (entry?.effectiveLaunchArgs() ?? []) + (libraryLaunchArgs["steam:\(game.appid)"] ?? [])
@@ -3661,7 +3778,7 @@ final class AppState {
         let gameEnvironment = bottle.settings.environment(forGame: entry?.id)
         let markers = SessionWatch.markers(installdir: game.installdir)
         let folder = game.installdir.isEmpty ? nil : game.installFolder
-            ?? bottle.driveC.appending(path: "Program Files (x86)/Steam/steamapps/common/\(game.installdir)", directoryHint: .isDirectory)
+            ?? SteamLibrary.steamFolder(of: bottle).appending(path: "steamapps/common/\(game.installdir)", directoryHint: .isDirectory)
         // The busy sheet covers the start only: Steam's client outlives the game and its launch
         // call says nothing about it, so the game's own processes decide when "starting" ends
         // and a session begins, and the app is free while the game runs (UX plan 0.6).
@@ -3696,14 +3813,19 @@ final class AppState {
             // would wait on one for good. No client runs at this point when the launch cold-starts
             // one, which is when the record can be written (see SteamLaunchNotice).
             if served == .d3dmetal, runner.runningSteamEnvironment() == nil {
-                let root = bottle.driveC.appending(path: "Program Files (x86)/Steam")
+                let root = SteamLibrary.steamFolder(of: bottle)
                 if SteamLaunchNotice.markSeen(steamRoot: root, appID: game.appid) > 0 {
                     await MainActor.run { self.appendLog("Recorded Steam's pre-launch notices for \(game.name) as seen: Steam cannot show them in D3DMetal mode.") }
                 }
             }
             let note = headerNote, servedRenderer = served
-            // What the wait looks for, in Details: a launch that never saw a running game, cured
-            // by reopening Highball, left nothing to tell which folder name it watched (highball#629).
+            // The game counts by its command line or by working in its folder: Synergia Demo's
+            // Ren'Py launcher starts the game with doubled backslashes and exits (highball#879).
+            let folders = await Task.detached { SessionWatch.folders(folder) }.value
+            let watch = GameWatch(rule: GameProcessRule(markers: markers, folders: folders), prefix: bottle.url)
+            // What the wait looks for, in Details: a launch that never saw a running game left
+            // nothing to tell which folder name it watched (highball#629, a demo whose folder is
+            // named in Chinese, which ps printed as escapes until 0.10.31, SessionWatchSteamFolderTests).
             await MainActor.run {
                 self.appendLog(game.installdir.isEmpty
                     ? "\(game.name): Steam's record of it names no install folder, so its process can't be recognized"
@@ -3715,9 +3837,10 @@ final class AppState {
                 try await runner.start(steam, arguments: ["-silent", "-applaunch", String(game.appid)] + extraArgs, renderer: renderer, extraEnvironment: gameEnvironment, headerNote: note, onOutput: log)
             }
             let handedOff = try await awaitHandoff(box, program: game.name, timeout: 360, exitEndsWait: false) {
-                let processes = await Self.processList()
-                box.processList = processes
-                return SessionWatch.isAlive(markers: markers, ps: processes)
+                let seen = await Task.detached { watch.look() }.value
+                box.processList = seen.ps
+                box.processFacts = seen.processes
+                return watch.runs(in: seen)
             } crashed: { result in
                 let current = servedRenderer
                 self.crashSuggestion = CrashSuggestion(program: game.name, bottleName: bottle.name,
@@ -3726,9 +3849,9 @@ final class AppState {
                                                        alternateEngine: self.alternateEngine(for: bottle), itemID: "steam:\(game.appid)")
             }
             guard handedOff else { return }
-            beginSession(GameSession(title: game.name, bottleName: bottle.name, appid: game.appid, markers: markers,
+            beginSession(GameSession(title: game.name, bottleName: bottle.name, appid: game.appid, rule: watch.rule,
                                      renderer: servedRenderer.rawValue, libraryID: "steam:\(game.appid)", startNotice: entry?.startNotice,
-                                     startNoticeMinutes: entry?.startNoticeMinutes), processList: box.processList)
+                                     startNoticeMinutes: entry?.startNoticeMinutes), processList: box.processList, processFacts: box.processFacts)
         }
     }
 
@@ -3797,6 +3920,8 @@ final class AppState {
         var handedOff = false
         /// The existing launch liveness check supplies this; Discord does not run another scan.
         var processList = ""
+        /// The environment's processes the last check read, for a wait that knows the game's folder.
+        var processFacts: [ProcessFacts] = []
     }
 
     private func watchedLaunch(_ box: LaunchOutcome, _ body: @escaping @Sendable () async throws -> LaunchResult) {
@@ -4826,13 +4951,13 @@ final class AppState {
                     appendLog("\(game.app_title): this build has no EpicGamesLauncher.exe stand-in, the Rockstar launcher may not accept the Epic copy")
                 }
             }
-            // The variables this game's recipe scoped to it (highball#198), on top of Legendary's.
-            let row = gameDB.byEpicAppName[game.app_name]
-            let gameEnvironment = bottle.settings.environment(forGame: row?.id)
-            // The row's launch arguments, then the ones the player set on the game's page, after
-            // Legendary's, as for Steam games. Epic games had no way to pass any short of editing
-            // Legendary's config.ini by hand (a player on Discord, 2026-10-26).
-            arguments += (row?.effectiveLaunchArgs() ?? []) + (libraryLaunchArgs["epic:\(game.app_name)"] ?? [])
+            // The variables this game's recipe scoped to it and the row's launch arguments, then the player's, on top
+            // of Legendary's (GameDB.epicLaunchExtras).
+            let extras = gameDB.epicLaunchExtras(app: game.app_name, title: game.app_title, settings: bottle.settings,
+                                                 playerArguments: libraryLaunchArgs["epic:\(game.app_name)"] ?? [])
+            let row = extras.row
+            let gameEnvironment = extras.environment
+            arguments += extras.arguments
             watchedLaunch(box) {
                 try await runner.start(executable, arguments: arguments,
                                        renderer: renderer, extraEnvironment: info.environment.merging(gameEnvironment) { _, new in new },
@@ -5600,6 +5725,8 @@ final class AppState {
             let log = logLine(box)
             let row = gameDB.entry(for: item)
             let gameEnvironment = bottle.settings.environment(forGame: row?.id)
+            // A GOG program started in Programs skips Play's availability and licence checks.
+            let renderer = pin == nil ? renderer : renderer?.ifAvailable(in: engine, for: item.title) { appendLog($0) }
             watchedLaunch(box) {
                 try await runner.start(launch.executable, arguments: launch.arguments + extraArguments, renderer: renderer,
                                        extraEnvironment: gameEnvironment, workingDirectory: launch.workingDirectory, onOutput: log)

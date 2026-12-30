@@ -3,7 +3,8 @@ import HighballKit
 
 /// One picker for an environment's graphics mode (canvas "Advanced: Settings"). Automatic
 /// means the compatibility database decides per game, with the environment's own mode for games
-/// without a verdict; picking a mode makes it explicit, and recipes then leave it alone.
+/// without a verdict; picking a mode makes it explicit, and recipes then leave it alone. Automatic again gives the
+/// environment the mode a fix's renderer step asked for in the meantime (BottleSettings.useAutomaticRenderer).
 struct GraphicsModePicker: View {
     @Environment(AppState.self) private var state
     let bottle: Bottle
@@ -21,7 +22,7 @@ struct GraphicsModePicker: View {
                 set: { newValue in
                     var copy = live
                     if let r = newValue { copy.settings.renderer = r; copy.settings.rendererExplicit = true }
-                    else { copy.settings.rendererExplicit = false }
+                    else { copy.settings.useAutomaticRenderer() }
                     state.update(copy)
                 })
     }
@@ -39,9 +40,7 @@ struct GraphicsModePicker: View {
                 }
                 .labelsHidden().frame(maxWidth: 260)
             }
-            Text(live.settings.rendererExplicit
-                 ? String(format: L("%@ for every game in this environment, whatever the database says. A game that only has DirectX 12 still gets a mode that has it."), GamePageCopy.plainName(live.settings.renderer))
-                 : String(format: L("The mode verified for each game; %@ for games without a verdict."), GamePageCopy.plainName(live.settings.renderer)))
+            Text(GamePageCopy.environmentModeCaption(live.settings.renderer, explicit: live.settings.rendererExplicit))
                 .font(.caption).foregroundStyle(.secondary)
         }
     }

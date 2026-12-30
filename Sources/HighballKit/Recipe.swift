@@ -16,7 +16,8 @@ public struct Recipe: Codable, Sendable, Identifiable {
         case winetricks(verbs: [String], slow: String?)
         /// Set a persistent environment variable on the bottle.
         case environment(name: String, value: String)
-        /// Set the bottle's renderer.
+        /// Set the bottle's renderer. A mode the player set stays, as against the recipe's own `renderer`, and Automatic
+        /// then brings the step's mode (BottleSettings.heldBackRenderer). A preview route's steps set it as before.
         case renderer(Renderer)
         /// Set the bottle's synchronization mode (none | esync | msync).
         case sync(SyncMode)
@@ -192,8 +193,10 @@ public struct Recipe: Codable, Sendable, Identifiable {
     /// whose environment was stopped from Highball, so the recipe was recorded, and the launcher's
     /// tile said Open over a client that wasn't there and never offered the installer again
     /// (highball#861, the EA app). Links a Windows installer made are followed (the EA app's
-    /// EA Desktop\EA Desktop, see `Pin.executableURL`). Game and tweak recipes pin programs their
-    /// installer doesn't make, so only launchers with an installer step are checked.
+    /// EA Desktop\EA Desktop, see `Pin.executableURL`), and so is a Steam its installer put in
+    /// Program Files instead of Program Files (x86) (`Pin.launchURL`, highball#695). Game and tweak
+    /// recipes pin programs their installer doesn't make, so only launchers with an installer step
+    /// are checked.
     public func missingLauncherPrograms(driveC: URL) -> [String] {
         guard kind == .launcher, steps.contains(where: { if case .installer = $0 { return true } else { return false } }) else { return [] }
         return steps.compactMap { step in
@@ -210,19 +213,23 @@ public struct Recipe: Codable, Sendable, Identifiable {
     /// the game never reads. When the game's Steam manifest puts it in another library, the file
     /// goes into the game's folder there. The manifest decides, not a folder on C: the old
     /// behaviour left one behind for every game it missed. Every other path, and every game in
-    /// the environment's own library, lands where the step says, as before.
+    /// the environment's own library, lands where the step says, as before, under Program Files
+    /// rather than Program Files (x86) when that is where the environment's Steam is
+    /// (`SteamLibrary.resolve`, highball#695).
     public static func target(of path: String, driveC: URL, steamGames: [SteamGame]) -> URL {
         // ${user} is the Mac's short user name, the name Wine gives the folder under drive_c/users: a game's
         // settings live in there (Forza Horizon 6's, in AppData/Local).
         let path = path.replacingOccurrences(of: "${user}", with: NSUserName())
-        let standard = driveC.appending(path: path)
-        let steam = "Program Files (x86)/Steam", common = "\(steam)/steamapps/common/"
+        let standard = SteamLibrary.resolve(path, driveC: driveC)
+        let common = "\(SteamLibrary.defaultFolder)/steamapps/common/"
         guard path.hasPrefix(common) else { return standard }
         let parts = path.dropFirst(common.count).split(separator: "/", maxSplits: 1).map(String.init)
+        // The environment's own library is the installed Steam's folder (`steamFolder`): Program
+        // Files (x86)\Steam as before, or Program Files\Steam when Steam is only there.
         guard parts.count == 2, parts[0] != "..", !parts[1].split(separator: "/").contains(where: { $0 == ".." }),
               let game = steamGames.first(where: { $0.installdir.caseInsensitiveCompare(parts[0]) == .orderedSame }),
               let library = game.libraryRoot, let folder = game.installFolder,
-              library.standardizedFileURL.path != driveC.appending(path: steam).standardizedFileURL.path,
+              library.standardizedFileURL.path != SteamLibrary.steamFolder(driveC: driveC).standardizedFileURL.path,
               FileManager.default.fileExists(atPath: folder.path) else { return standard }
         return folder.appending(path: parts[1])
     }
@@ -232,17 +239,20 @@ public struct Recipe: Codable, Sendable, Identifiable {
     /// <game>\12on7\d3d12` = ""), names the game's folder in another Steam library when its manifest
     /// puts it there, as `target(of:)` does for files: Steam starts the game from that library's
     /// Windows path (`D:\SteamLibrary`), and Wine matches an override against the path a program
-    /// loads. Every other name is left as the step wrote it.
+    /// loads. A name under Program Files (x86)\Steam names Program Files\Steam when the environment's
+    /// Steam is there (`SteamLibrary.resolve(windowsPath:)`, highball#695). Every other name is left
+    /// as the step wrote it.
     public static func registryName(_ name: String, bottleURL: URL, steamGames: [SteamGame]) -> String {
+        let own = SteamLibrary.resolve(windowsPath: name, driveC: bottleURL.appending(path: "drive_c", directoryHint: .isDirectory))
         let common = #"C:\Program Files (x86)\Steam\steamapps\common\"#
-        guard name.count > common.count, name.prefix(common.count).caseInsensitiveCompare(common) == .orderedSame else { return name }
+        guard name.count > common.count, name.prefix(common.count).caseInsensitiveCompare(common) == .orderedSame else { return own }
         let rest = name.dropFirst(common.count)
-        guard let slash = rest.firstIndex(of: "\\") else { return name }
+        guard let slash = rest.firstIndex(of: "\\") else { return own }
         let installdir = String(rest[..<slash])
         guard installdir != "..", !rest.split(separator: "\\").contains(where: { $0 == ".." }),
               let game = steamGames.first(where: { $0.installdir.caseInsensitiveCompare(installdir) == .orderedSame }),
               let library = game.libraryRoot,
-              let windows = SteamLibrary.windowsLibraryPath(of: library, bottleURL: bottleURL) else { return name }
+              let windows = SteamLibrary.windowsLibraryPath(of: library, bottleURL: bottleURL) else { return own }
         return windows + #"\steamapps\common\"# + rest
     }
 
@@ -336,7 +346,10 @@ public struct Recipe: Codable, Sendable, Identifiable {
     public var kind: Kind
     public var title: String
     public var requires: [String]?
+    /// Suggested bottle default. A game can instead request a mode for its own launches.
     public var renderer: Renderer?
+    /// Applied per bottle and game id. A player's choice for the game still wins.
+    public var gameRenderer: Renderer?
     /// The engine this recipe needs, by manifest id (the EA app needs the Wine 11 tree, #60).
     /// Highball offers that engine before applying the recipe to an environment on another Wine.
     public var engine: String?
@@ -369,6 +382,7 @@ public struct Recipe: Codable, Sendable, Identifiable {
     public struct PreviewRoute: Codable, Sendable {
         public var engine: String
         public var renderer: Renderer?
+        public var gameRenderer: Renderer?
         public var minMemoryGB: Int?
         public var steps: [Step]
         public var knownIssues: [KnownIssue]?
@@ -379,6 +393,13 @@ public struct Recipe: Codable, Sendable, Identifiable {
         public var verified: GameDBEntry.VerifiedOn?
     }
     public var previewRoute: PreviewRoute?
+
+    /// The mode this recipe's renderer steps leave an environment in, the last one's, nil when it has none.
+    public var stepRenderer: Renderer? {
+        steps.reduce(nil as Renderer?) { last, step in
+            if case let .renderer(r) = step { return r } else { return last }
+        }
+    }
     /// Set on the recipe `route` makes: `note` is the route's, and applying it makes the mode the environment's own.
     public var previewRouteNote: String?
     public var isPreviewRoute: Bool { previewRouteNote != nil }
@@ -394,6 +415,10 @@ public struct Recipe: Codable, Sendable, Identifiable {
         copy.renderer = r.renderer ?? renderer
         copy.minMemoryGB = r.minMemoryGB
         copy.steps = r.steps
+        // A route that sets a mode of its own, by its renderer or a renderer step, does not take the base game's
+        // request. With a renderer step beside an inherited gameRenderer, RecipeRunner.apply refused the route and Play,
+        // which drops that error, launched without it every time (the review of 0.10.33).
+        copy.gameRenderer = r.gameRenderer ?? (r.renderer == nil && copy.stepRenderer == nil ? gameRenderer : nil)
         copy.knownIssues = r.knownIssues ?? knownIssues
         copy.lastVerified = r.lastVerified ?? lastVerified
         copy.previewRoute = nil
@@ -442,12 +467,13 @@ public struct Recipe: Codable, Sendable, Identifiable {
     }
 
     /// True when any marker is present in the bottle. Recipes without markers report false; the
-    /// caller still knows whether the recipe ran.
+    /// caller still knows whether the recipe ran. A file marker under Program Files (x86)\Steam is
+    /// looked for where the environment's Steam is (`SteamLibrary.resolve`, highball#695).
     public func isInstalled(in bottle: Bottle) -> Bool {
         guard let markers = installedMarkers, !markers.isEmpty else { return false }
         lazy var systemReg: String = (try? String(contentsOf: bottle.url.appending(path: "system.reg"), encoding: .utf8)) ?? ""
         for m in markers {
-            if let f = m.file, FileManager.default.fileExists(atPath: bottle.driveC.appending(path: f).path) { return true }
+            if let f = m.file, FileManager.default.fileExists(atPath: SteamLibrary.resolve(f, driveC: bottle.driveC).path) { return true }
             if let key = m.registry, let name = m.value, let raw = RegistryText.value(in: systemReg, key: key, name: name) {
                 if let eq = m.equals { if raw.lowercased() == eq.lowercased() { return true } else { continue } }
                 if let min = m.min, let n = RegistryText.dword(raw), n >= min { return true }
@@ -552,6 +578,14 @@ public struct RecipeRunner: Sendable {
             if let t = b.tracking { msg += " Tracked at \(t)" }
             throw HighballError.invalid(msg)
         }
+        if recipe.gameRenderer != nil {
+            guard recipe.kind == .game else {
+                throw HighballError.invalid("Only a game recipe can set gameRenderer (\(recipe.id)).")
+            }
+            for case .renderer in recipe.steps {
+                throw HighballError.invalid("A recipe with gameRenderer cannot also change the environment with a renderer step (\(recipe.id)).")
+            }
+        }
         var notes: [String] = []
         // Dependencies first. A recipe that declares requires: ["steam", "dotnet48"] means the game
         // does not work without .NET, and until 2026-09-10 that field was read by nothing: pressing
@@ -566,23 +600,38 @@ public struct RecipeRunner: Sendable {
         }
         // A recipe's renderer is a default, never an override: an explicit user choice wins
         // (issue #29 — the Steam recipe silently reset a d3dmetal bottle to dxmt).
-        if let r = recipe.renderer {
+        // The player's own mode, which a renderer step leaves alone as the recipe's renderer does (see the step). A
+        // preview route's environment is the route's own: the route makes its mode the environment's below, the game
+        // page promises a route's steps whatever the environment's mode, and its renderer steps apply as they always did.
+        let explicitMode = bottle.settings.rendererExplicit && !recipe.isPreviewRoute
+        // The mode the recipe's renderer steps leave, the last one's. A recipe with such a step has its last word on the
+        // mode there, so when the recipe's renderer is held back the step decides and says what happened. A note that the
+        // bottle kept its own mode, followed by a step that set another, was untrue (Drunken Goddess Reflux's recipe on
+        // Wine 11 r36, found 2026-12-25).
+        let stepMode = recipe.stepRenderer
+        if let r = recipe.renderer, recipe.gameRenderer == nil {
             let why = r.unavailableReason(in: engine)
             if let applied = Self.rendererToApply(recipeRenderer: r, settings: bottle.settings, available: why == nil) {
                 bottle.settings.renderer = applied
+            } else if stepMode != nil {
+                // The step notes it.
             } else if r.availability(in: engine) == .notShipped {
                 // A recipe written for every engine (Steam's suggests DXMT) on an engine that has
                 // no such mode at all (the arm64 line): nothing to fix, so no advice to switch engines.
                 notes.append("Kept this bottle's renderer (\(bottle.settings.renderer.rawValue)); the recipe suggests \(r.rawValue), which engine \(engine.id) does not have.")
-            } else if let why {
+            } else if let why, !explicitMode {
                 notes.append("Kept this bottle's renderer (\(bottle.settings.renderer.rawValue)); the recipe suggests \(r.rawValue): \(why)")
             } else {
+                // The player's own mode is why it stays. Advice to accept Apple's licence, or to switch engines, would
+                // change nothing for this recipe while that mode stands.
                 notes.append("Kept this bottle's renderer (\(bottle.settings.renderer.rawValue)); the recipe suggests \(r.rawValue).")
             }
         }
+        // Over an explicit mode the steps are weighed once, at the first, by the mode they leave.
+        var stepsWeighed = false
         // A route's mode is the environment's own, or the row's mode for the game's other route would replace it at
         // every launch (D3DMetal, which the native arm64 line does not have).
-        if recipe.isPreviewRoute { bottle.settings.rendererExplicit = true }
+        if recipe.isPreviewRoute, recipe.gameRenderer == nil { bottle.settings.rendererExplicit = true }
         // Read once, for the file and copy steps of a game installed in another Steam library, and the
         // registry values named after a file in its folder.
         let steamGames = recipe.steps.contains {
@@ -672,8 +721,14 @@ public struct RecipeRunner: Sendable {
                 }
             case let .registry(key, name, type, data):
                 let named = Recipe.registryName(name, bottleURL: bottle.url, steamGames: steamGames)
-                if named != name { log?("[\(recipe.id)] \(named) names the game's folder in another Steam library") }
-                try await runner.regAdd(key: key, name: named, type: type, data: data)
+                if named != SteamLibrary.resolve(windowsPath: name, driveC: bottle.driveC) { log?("[\(recipe.id)] \(named) names the game's folder in another Steam library") }
+                // A value naming the Steam folder follows it too: the Steam recipe's NSIS folder then
+                // sends the installer over a Steam that lives in Program Files, repairing it in place,
+                // instead of putting an empty client in (x86) in front of its games (highball#695).
+                // With Steam in (x86), or none, the value is the step's own.
+                let value = SteamLibrary.resolve(windowsPath: data, driveC: bottle.driveC)
+                if value != data { log?("[\(recipe.id)] \(key)\\\(name) = \(value), where the environment's Steam is") }
+                try await runner.regAdd(key: key, name: named, type: type, data: value)
             case let .winetricks(verbs, _):
                 guard let wt = engine.winetricks else { throw HighballError.missing("winetricks in engine \(engine.id)") }
                 // winetricks ends its verbs with `wineserver -w`, which waits for every Windows program in the
@@ -728,7 +783,30 @@ public struct RecipeRunner: Sendable {
                     bottle.settings.environment[name] = value
                 }
             case let .renderer(r):
-                bottle.settings.renderer = r
+                // An explicit mode stands against a step as against the recipe's renderer (#29), as the environment
+                // page promises. A step that set it anyway left the mode marked as the player's, so every game in the
+                // environment then ran the recipe's mode as if the player had chosen it, under a note saying the
+                // bottle had kept its own (Drunken Goddess Reflux's recipe over a DXVK set by hand, found 2026-12-25).
+                // The mode the steps leave is kept for when the player goes back to Automatic, which then gets it as
+                // the steps would have set it (BottleSettings.heldBackRenderer). None is kept when it is the player's.
+                if explicitMode {
+                    if !stepsWeighed, let wanted = stepMode {
+                        stepsWeighed = true
+                        bottle.settings.heldBackRenderer = wanted == bottle.settings.renderer ? nil : wanted
+                        if wanted != bottle.settings.renderer {
+                            notes.append("Kept this bottle's own renderer (\(bottle.settings.renderer.rawValue)). The recipe asks for \(wanted.rawValue), and the bottle gets it if its graphics mode is set back to Automatic.")
+                        }
+                    }
+                } else {
+                    // Anywhere else the step sets the mode, also one the engine cannot run yet: with Apple's licence
+                    // not accepted, Play asks for it before a launch in that mode, and a mode the engine lacks falls
+                    // back at launch with a note (#61).
+                    bottle.settings.renderer = r
+                    bottle.settings.heldBackRenderer = nil
+                    if let why = r.unavailableReason(in: engine) {
+                        notes.append("Set this bottle's renderer to \(r.rawValue) as the recipe asks. \(GamePageCopy.sentenceCase(why))")
+                    }
+                }
             case let .sync(m):
                 bottle.settings.sync = m
             case let .winver(v):
@@ -744,7 +822,7 @@ public struct RecipeRunner: Sendable {
                     throw HighballError.invalid("copy step: '\(from)' is not a file inside the engine")
                 }
                 let dest = Recipe.target(of: to, driveC: bottle.driveC, steamGames: steamGames)
-                if dest != bottle.driveC.appending(path: to) { log?("[\(recipe.id)] copying to \(dest.path), the game's folder in another Steam library") }
+                if dest != SteamLibrary.resolve(to, driveC: bottle.driveC) { log?("[\(recipe.id)] copying to \(dest.path), the game's folder in another Steam library") }
                 try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
                 if FileManager.default.fileExists(atPath: dest.path) { try FileManager.default.removeItem(at: dest) }
                 if asNative {
@@ -776,6 +854,8 @@ public struct RecipeRunner: Sendable {
         if let missing = recipe.missingLauncherPrograms(driveC: bottle.driveC).first {
             throw HighballError.failed("\(recipe.title) wasn't installed. Its installer ended without putting \(missing) in the environment. Its log is in Highball's logs folder.")
         }
+        // Commit only after the steps succeeded. Play checks availability and the licence at launch.
+        Recipe.syncGameRenderer(of: recipe, in: &bottle.settings)
         if !bottle.settings.recipes.contains(recipe.id) { bottle.settings.recipes.append(recipe.id) }
         try bottle.save()
         return notes
@@ -889,6 +969,15 @@ public extension Recipe {
             moved.append(name)
         }
         return moved
+    }
+
+    /// Only the recipe writes this entry. Follow its current route, including a removed
+    /// mode, without touching the player's choice or the environment's default.
+    @discardableResult
+    static func syncGameRenderer(of recipe: Recipe, in settings: inout BottleSettings) -> Bool {
+        guard recipe.kind == .game, settings.gameRenderers[recipe.id] != recipe.gameRenderer else { return false }
+        settings.gameRenderers[recipe.id] = recipe.gameRenderer
+        return true
     }
 
     /// Brings the variables a game recipe scoped to its game in line with the recipe as it is

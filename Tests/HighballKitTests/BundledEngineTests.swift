@@ -315,10 +315,17 @@ final class BundledEngineTests: XCTestCase {
         XCTAssertFalse(EngineManifest.satisfies(current: r35, wanted: try one("x64-crossover26.3-r18")), "r35 lacks D3DMetal 4")
     }
 
-    /// r36 and r37 are r34 and r35 with one rebuilt Wine: patches 0032 to 0035, 0037, 0044 (AES-ECB decryption divided
-    /// by zero, Astroneer, highball#912) and 0045 (HB_MF_SYSMEM_VIDEO=1, Drunken Goddess Reflux, highball#903). Nothing
-    /// else differs, not even the Steam browser defaults or the Direct3D 9 rule, so only Wine downloads.
-    func testR36AndR37AreR34AndR35WithTheNewWine() throws {
+    /// r36 and r37 are r34 and r35 with one rebuilt Wine, the newer x87 helper and two more MoltenVK patches. The Wine adds
+    /// patches 0032 to 0035, 0037, 0043 to 0047 and 0055 to 0058: 0044 (AES-ECB decryption divided by zero, Astroneer,
+    /// highball#912), 0045 (HB_MF_SYSMEM_VIDEO=1, Drunken Goddess Reflux, highball#903), 0046 (a TCP socket's port read
+    /// again under a content filter, highball#953), 0047 (no wineserver assert when TCP sockets change state during a
+    /// table read), 0055 (an msync WaitAll on an abandoned mutex returns), 0056 (upstream RtlVirtualUnwind2 with NULL
+    /// outputs, highball#268), 0057 (F2 and F3 on a rotate or shift under Rosetta, highball-db#1480) and 0058
+    /// (HB_VK_VENDOR_ID and its companions, highball#666). The helper is athei's x87sidecar at 052944f with x87sidecar
+    /// patch 0003, which Age of Empires IV's 0032 and 0043 need. The MoltenVK adds idtech-features (HB_MVK_IDTECH_FEATURES=1,
+    /// highball#985) and fragment-inputs (HB_MVK_LENIENT_INTERFACES=1, highball#882) to r34's and r35's patches. Nothing
+    /// else differs, not even the Steam browser defaults or the Direct3D 9 rule, so only those three download.
+    func testR36AndR37AreR34AndR35WithTheNewWineX87HelperAndMoltenVK() throws {
         let all = try manifests()
         func one(_ id: String) throws -> EngineManifest { try XCTUnwrap(all.first { $0.id == id }, "\(id) missing") }
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
@@ -326,27 +333,45 @@ final class BundledEngineTests: XCTestCase {
             let o = try one(old), n = try one(new)
             let wine = try XCTUnwrap(n.components["wine"])
             XCTAssertNotEqual(wine.sha256, o.components["wine"]?.sha256, "\(new) carries the rebuilt Wine")
-            XCTAssertEqual(wine.sha256, "00feb560f184129caa62e2e20936eddc7ca3aa3a841ea27b4ef61ffd88c088ed")
-            XCTAssertEqual(wine.size, 335_483_240)
+            XCTAssertEqual(wine.sha256, "ac3212fd95b20b1460c3e9a73c5f3a49ad8a761744733840f9f47f7088837e43")
+            XCTAssertEqual(wine.size, 335_795_010)
             XCTAssertEqual(wine.url.absoluteString,
-                           "https://github.com/gauthierpiarrette/highball-engine/releases/download/engine-wine-11.0-20261225T040236Z-0033-0037-0044-0045/engine-wine-11.0-20261225T040236Z-0033-0037-0044-0045.tar.gz")
+                           "https://github.com/gauthierpiarrette/highball-engine/releases/download/engine-wine-11.0-20261225T230017Z-main-0055-0058/engine-wine-11.0-20261225T230017Z-main-0055-0058.tar.gz")
+            let mvk = try XCTUnwrap(n.components["moltenvk"])
+            XCTAssertNotEqual(mvk.sha256, o.components["moltenvk"]?.sha256, "\(new) carries the MoltenVK with idtech-features and fragment-inputs")
+            XCTAssertEqual(mvk.sha256, "169f4b1f1d03578aba2ca9bd60b0158b060a32314a7cb18504e545984f61c183")
+            XCTAssertEqual(mvk.size, 1_738_427)
+            XCTAssertEqual(mvk.url.absoluteString,
+                           "https://github.com/gauthierpiarrette/highball/releases/download/engine-components/moltenvk-1.4.2-shadow-import-1-linear-fallback-1-shadow-readback-1-device-memory-cap-1-cache-drawid-present-1-lenient-interfaces-1-idtech-features-1-fragment-inputs-1-x86_64.tar.gz")
+            XCTAssertEqual(mvk.version, (o.components["moltenvk"]?.version ?? "") + "+idtech-features-1+fragment-inputs-1", "the base's patches plus two")
+            let x87 = try XCTUnwrap(n.components["x87sidecar"])
+            XCTAssertEqual(x87.sha256, "14fcf1baa0f8b74dc816cc74c3412250cf9c87d9381c3920a54a93d761020588", "\(new) carries the 052944f helper with patch 0003")
+            XCTAssertEqual(x87.size, 195_040)
+            XCTAssertEqual(x87.url.absoluteString,
+                           "https://github.com/gauthierpiarrette/highball-engine/releases/download/x87sidecar-052944f-20261225T083553Z/x87sidecar-052944f-20261225T083553Z.tar.xz")
             XCTAssertEqual(n.displayName, o.displayName.replacingOccurrences(of: String(old.suffix(3)), with: String(new.suffix(3))))
             XCTAssertEqual(n.notes?.dropFirst().map { $0 }, o.notes, "\(new)'s notes are \(old)'s under one new first note")
             XCTAssertTrue(n.notes?.first?.hasPrefix(String(new.suffix(3)) + " (") == true)
-            // Everything but the id, the name, the notes and the Wine archive's url, sha256, size, version and note is
-            // the base's, byte for byte once encoded, the Wine component's kind, licence and extraction included.
-            let base = try XCTUnwrap(o.components["wine"])
-            var wineBack = wine
-            wineBack.url = base.url; wineBack.sha256 = base.sha256; wineBack.size = base.size
-            wineBack.version = base.version; wineBack.note = base.note
+            // Everything but the id, the name, the notes and the url, sha256, size, version and note of the Wine archive,
+            // the x87 helper and MoltenVK is the base's, byte for byte once encoded, the three components' kind, licence,
+            // extraction and order included.
             var same = n
-            same.id = o.id; same.displayName = o.displayName; same.notes = o.notes; same.components["wine"] = wineBack
+            same.id = o.id; same.displayName = o.displayName; same.notes = o.notes
+            for key in ["wine", "x87sidecar", "moltenvk"] {
+                let base = try XCTUnwrap(o.components[key]), now = try XCTUnwrap(n.components[key])
+                var back = now
+                back.url = base.url; back.sha256 = base.sha256; back.size = base.size
+                back.version = base.version; back.note = base.note
+                same.components[key] = back
+            }
             XCTAssertEqual(String(decoding: try encoder.encode(same), as: UTF8.self), String(decoding: try encoder.encode(o), as: UTF8.self),
-                           "\(new) differs from \(old) by more than its Wine archive")
+                           "\(new) differs from \(old) by more than its Wine archive, its x87 helper and its MoltenVK")
         }
         let r34 = try one("x64-crossover26.3-r34"), r35 = try one("x64-crossover26.3-r35")
         let r36 = try one("x64-crossover26.3-r36"), r37 = try one("x64-crossover26.3-r37")
         XCTAssertEqual(r36.components["wine"]?.sha256, r37.components["wine"]?.sha256, "one Wine build behind both, downloaded once")
+        XCTAssertEqual(r36.components["x87sidecar"]?.sha256, r37.components["x87sidecar"]?.sha256, "one helper behind both")
+        XCTAssertEqual(r36.components["moltenvk"]?.sha256, r37.components["moltenvk"]?.sha256, "one MoltenVK behind both")
         XCTAssertTrue(EngineManifest.satisfies(current: r36, wanted: try one("x64-crossover26.3-r18")), "r36 carries D3DMetal 4")
         XCTAssertFalse(EngineManifest.satisfies(current: r37, wanted: try one("x64-crossover26.3-r18")), "r37 lacks D3DMetal 4")
         // Who gets them: a pin is offered the newest revision that carries it, so a new environment (on the default

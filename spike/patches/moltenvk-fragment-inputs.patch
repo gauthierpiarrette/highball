@@ -1,0 +1,172 @@
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h
+index e385e9b..0243ef6 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h
+@@ -349,7 +349,7 @@ protected:
+     MTLComputePipelineDescriptor* newMTLTessVertexStageDescriptor(const VkGraphicsPipelineCreateInfo* pCreateInfo, const mvk::SPIRVTessReflectionData& reflectData, mvk::SPIRVToMSLConversionConfiguration& shaderConfig, const VkPipelineShaderStageCreateInfo* pVertexSS, VkPipelineCreationFeedback* pVertexFB, const VkPipelineShaderStageCreateInfo* pTessCtlSS, MVKMTLFunction* pVtxFunctions);
+ 	MTLComputePipelineDescriptor* newMTLTessControlStageDescriptor(const VkGraphicsPipelineCreateInfo* pCreateInfo, const mvk::SPIRVTessReflectionData& reflectData, mvk::SPIRVToMSLConversionConfiguration& shaderConfig, const VkPipelineShaderStageCreateInfo* pTessCtlSS, VkPipelineCreationFeedback* pTessCtlFB, const VkPipelineShaderStageCreateInfo* pVertexSS, const VkPipelineShaderStageCreateInfo* pTessEvalSS);
+ 	MTLRenderPipelineDescriptor* newMTLTessRasterStageDescriptor(const VkGraphicsPipelineCreateInfo* pCreateInfo, const mvk::SPIRVTessReflectionData& reflectData, mvk::SPIRVToMSLConversionConfiguration& shaderConfig, const VkPipelineShaderStageCreateInfo* pTessEvalSS, VkPipelineCreationFeedback* pTessEvalFB, const VkPipelineShaderStageCreateInfo* pFragmentSS, VkPipelineCreationFeedback* pFragmentFB, const VkPipelineShaderStageCreateInfo* pTessCtlSS);
+-	bool addVertexShaderToPipeline(MTLRenderPipelineDescriptor* plDesc, const VkGraphicsPipelineCreateInfo* pCreateInfo, mvk::SPIRVToMSLConversionConfiguration& shaderConfig, const VkPipelineShaderStageCreateInfo* pVertexSS, VkPipelineCreationFeedback* pVertexFB, const VkPipelineShaderStageCreateInfo*& pFragmentSS);
++	bool addVertexShaderToPipeline(MTLRenderPipelineDescriptor* plDesc, const VkGraphicsPipelineCreateInfo* pCreateInfo, mvk::SPIRVToMSLConversionConfiguration& shaderConfig, const VkPipelineShaderStageCreateInfo* pVertexSS, VkPipelineCreationFeedback* pVertexFB, const VkPipelineShaderStageCreateInfo*& pFragmentSS, const SPIRVShaderOutputs* pPadOutputs = nullptr);
+ 	bool addVertexShaderToPipeline(MTLComputePipelineDescriptor* plDesc, const VkGraphicsPipelineCreateInfo* pCreateInfo, mvk::SPIRVToMSLConversionConfiguration& shaderConfig, SPIRVShaderInputs& nextInputs, const VkPipelineShaderStageCreateInfo* pVertexSS, VkPipelineCreationFeedback* pVertexFB, MVKMTLFunction* pVtxFunctions);
+ 	bool addTessCtlShaderToPipeline(MTLComputePipelineDescriptor* plDesc, const VkGraphicsPipelineCreateInfo* pCreateInfo, mvk::SPIRVToMSLConversionConfiguration& shaderConfig, SPIRVShaderOutputs& prevOutput, SPIRVShaderInputs& nextInputs, const VkPipelineShaderStageCreateInfo* pTessCtlSS, VkPipelineCreationFeedback* pTessCtlFB);
+ 	bool addTessEvalShaderToPipeline(MTLRenderPipelineDescriptor* plDesc, const VkGraphicsPipelineCreateInfo* pCreateInfo, mvk::SPIRVToMSLConversionConfiguration& shaderConfig, SPIRVShaderOutputs& prevOutput, const VkPipelineShaderStageCreateInfo* pTessEvalSS, VkPipelineCreationFeedback* pTessEvalFB, const VkPipelineShaderStageCreateInfo*& pFragmentSS);
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
+index 7eae64c..3d71425 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
+@@ -1165,6 +1165,94 @@ static bool usesConstantColor(MVKRenderStateFlags dynamic, const VkPipelineColor
+ 	}
+ }
+ 
++// HIGHBALL fragment-inputs: Vulkan lets a fragment shader read an input location that the vertex shader never
++// writes, and the value read is then undefined. Metal refuses to link such a pipeline ("Fragment input(s)
++// `user(locn10)` mismatching vertex shader output type(s) or not written by vertex shader"), and Detroit: Become
++// Human crashes there in the chapter "Fugitives" (highball#882). With HB_MVK_LENIENT_INTERFACES=1, each such input
++// of 32-bit float, int or uint type goes into the vertex stage's conversion as an output whose format names that
++// type, and SPIRV-Cross gives the vertex shader an output of that type and size there, which it never writes, so
++// Metal links the pipeline. This is alexdremov's fragment input matching (de6b6e40 and 653c1d81 in
++// github.com/alexdremov/MoltenVK, shipped in DiAvisoo's github.com/DiAvisoo/MoltenVK-Detroit, from
++// KhronosGroup/MoltenVK#2054), with which he finished the game. The formats come from his KhronosGroup/SPIRV-Cross
++// PR 2639, which spike/patches/spirv-cross-fragment-inputs.patch carries, and this patch does not compile without
++// it. The variable is the one lenient-interfaces reads, which Detroit's recipe sets. Unset, nothing changes.
++// It differs from the original on purpose. Only the inputs the vertex shader does not write become vertex
++// outputs, so a pipeline that needs none converts both shaders exactly as before. The original sent every vertex
++// output with a new format, builtins included, which gave every vertex library a new cache key and padded each
++// builtin as a user output at the made-up location MoltenVK lists it at. Here a builtin does not count as writing
++// a user location and is not sent. The fragment stage gets the same inputs as before. Inputs of 16 or 8 bits are
++// left out, because PR 2639 has no format for them that the SPIRV-Cross check can tell apart from the ANY16 and
++// UINT16 that tessellation stages already send, and a half4 input padded as ushort4 was refused by Metal
++// (measured 2026-12-26). So is the original's type alignment for a location the vertex shader does write,
++// because SPIRV-Cross does not retype a written output, and Metal refused that pipeline with the original too
++// (measured). So is the tessellation half, because in the original its padded outputs never reached the
++// tessellation evaluation conversion. Locations are matched without their components, as in the original, so two
++// unwritten inputs packed into one location pad only the first and the pipeline still fails.
++// The padded outputs are part of the vertex library's cache key, and SPIRVToMSLConversionConfiguration::matches()
++// does not let a library converted without them serve a pipeline that needs them, even one a game saved before
++// this patch, so no pipelineCacheUUID bit is needed.
++static bool mvkHighballFragmentInputs() {
++	static const bool enabled = [] {
++		const char* val = getenv("HB_MVK_LENIENT_INTERFACES");
++		bool on = val && val[0] == '1';
++		if (on) {
++			MVKBaseObject::reportMessage(nullptr, MVK_CONFIG_LOG_LEVEL_WARNING,
++										 "HIGHBALL fragment-inputs: a fragment shader input that the vertex shader does not write gets a vertex output that is never written (HB_MVK_LENIENT_INTERFACES=1).");
++		}
++		return on;
++	}();
++	return enabled;
++}
++
++// HIGHBALL fragment-inputs: fills padOutputs with each user input the fragment shader reads at a location where
++// the vertex shader writes no user output, if its type is 32-bit float, int or uint.
++static void mvkHighballFindUnwrittenFragmentInputs(MVKBaseObject* mvkObj,
++												   MVKSmallVector<SPIRVShaderInterfaceVariable, 32>& padOutputs,
++												   const MVKSmallVector<SPIRVShaderInterfaceVariable, 32>& vtxOutputs,
++												   MVKShaderModule* fragModule,
++												   const VkPipelineShaderStageCreateInfo* pFragmentSS) {
++	padOutputs.clear();
++	if ( !mvkHighballFragmentInputs() || !fragModule || !pFragmentSS ) { return; }
++	MVKSmallVector<SPIRVShaderInterfaceVariable, 32> fragInputs;
++	std::string errorLog;
++	if ( !getShaderInputs(fragModule->getSPIRV(), spv::ExecutionModelFragment, pFragmentSS->pName, fragInputs, errorLog) ) { return; }
++	for (auto& fi : fragInputs) {
++		if (fi.builtin != spv::BuiltInMax || !fi.isUsed) { continue; }
++		bool isWritten = false;
++		for (auto& vo : vtxOutputs) {
++			if (vo.builtin == spv::BuiltInMax && vo.location == fi.location) { isWritten = true; break; }
++		}
++		if (isWritten) { continue; }
++		if (fi.baseType != SPIRV_CROSS_NAMESPACE::SPIRType::Float && fi.baseType != SPIRV_CROSS_NAMESPACE::SPIRType::Int &&
++			fi.baseType != SPIRV_CROSS_NAMESPACE::SPIRType::UInt) {
++			MVKBaseObject::reportWarning(mvkObj, VK_ERROR_VALIDATION_FAILED, "HIGHBALL fragment-inputs: the fragment shader reads input location %u, which the vertex shader does not write, and its type is not one that can be padded. Metal may refuse the pipeline.", fi.location);
++			continue;
++		}
++		MVKBaseObject::reportWarning(mvkObj, VK_ERROR_VALIDATION_FAILED, "HIGHBALL fragment-inputs: the fragment shader reads input location %u, which the vertex shader does not write. The vertex shader gets an output there that it never writes.", fi.location);
++		padOutputs.push_back(fi);
++	}
++}
++
++// HIGHBALL fragment-inputs: asks the vertex stage's conversion for an output at each location in padOutputs,
++// with the format that names the fragment input's type (alexdremov's 653c1d81 mapping).
++static void mvkHighballAddPaddedVertexOutputs(SPIRVToMSLConversionConfiguration& shaderConfig,
++											  const MVKSmallVector<SPIRVShaderInterfaceVariable, 32>& padOutputs) {
++	for (auto& po : padOutputs) {
++		mvk::MSLShaderInterfaceVariable so;
++		auto& sosv = so.shaderVar;
++		sosv.location = po.location;
++		sosv.component = po.component;
++		sosv.vecsize = po.vecWidth;
++		sosv.rate = MSL_SHADER_VARIABLE_RATE_PER_VERTEX;
++		switch (po.baseType) {
++			case SPIRV_CROSS_NAMESPACE::SPIRType::Float: sosv.format = MSL_SHADER_VARIABLE_FORMAT_FLOAT32; break;
++			case SPIRV_CROSS_NAMESPACE::SPIRType::Int:   sosv.format = MSL_SHADER_VARIABLE_FORMAT_INT32;   break;
++			default:                                     sosv.format = MSL_SHADER_VARIABLE_FORMAT_UINT32;  break;
++		}
++		shaderConfig.shaderOutputs.push_back(so);
++	}
++}
++
+ // Returns a retained MTLRenderPipelineDescriptor constructed from this instance, or nil if an error occurs.
+ // It is the responsibility of the caller to release the returned descriptor.
+ MTLRenderPipelineDescriptor* MVKGraphicsPipeline::newMTLRenderPipelineDescriptor(const VkGraphicsPipelineCreateInfo* pCreateInfo,
+@@ -1184,9 +1272,11 @@ static bool usesConstantColor(MVKRenderStateFlags dynamic, const VkPipelineColor
+ 		setConfigurationResult(reportError(VK_ERROR_INITIALIZATION_FAILED, "Failed to get vertex outputs: %s", errorLog.c_str()));
+ 		return nil;
+ 	}
++	SPIRVShaderOutputs hbPadOutputs;	// HIGHBALL fragment-inputs, filled only under HB_MVK_LENIENT_INTERFACES=1
++	if (_isRasterizing) { mvkHighballFindUnwrittenFragmentInputs(this, hbPadOutputs, vtxOutputs, _fragmentModule, pFragmentSS); }
+ 
+ 	// Add shader stages. Compile vertex shader before others just in case conversion changes anything...like rasterizaion disable.
+-	if (!addVertexShaderToPipeline(plDesc, pCreateInfo, shaderConfig, pVertexSS, pVertexFB, pFragmentSS)) { return nil; }
++	if (!addVertexShaderToPipeline(plDesc, pCreateInfo, shaderConfig, pVertexSS, pVertexFB, pFragmentSS, &hbPadOutputs)) { return nil; }
+ 
+ 	// Vertex input
+ 	// This needs to happen before compiling the fragment shader, or we'll lose information on vertex attributes.
+@@ -1495,10 +1585,13 @@ static void setEmulatedReversedDepthViewportConfig(SPIRVToMSLConversionConfigura
+ 													SPIRVToMSLConversionConfiguration& shaderConfig,
+ 													const VkPipelineShaderStageCreateInfo* pVertexSS,
+ 													VkPipelineCreationFeedback* pVertexFB,
+-													const VkPipelineShaderStageCreateInfo*& pFragmentSS) {
++													const VkPipelineShaderStageCreateInfo*& pFragmentSS,
++													const SPIRVShaderOutputs* pPadOutputs) {
+ 	const auto& implicit = _stageResources[kMVKShaderStageVertex].implicitBuffers.ids;
+ 	shaderConfig.options.entryPointStage = spv::ExecutionModelVertex;
+ 	shaderConfig.options.entryPointName = pVertexSS->pName;
++	bool hbPadsOutputs = pPadOutputs && !pPadOutputs->empty();	// HIGHBALL fragment-inputs
++	if (hbPadsOutputs) { mvkHighballAddPaddedVertexOutputs(shaderConfig, *pPadOutputs); }
+ 	addCommonImplicitBuffersToShaderConfig(shaderConfig, implicit);
+ 	shaderConfig.options.mslOptions.shader_output_buffer_index = implicit[MVKImplicitBuffer::Output];
+ 	shaderConfig.options.mslOptions.view_mask_buffer_index = implicit[MVKImplicitBuffer::ViewRange];
+@@ -1512,6 +1605,8 @@ static void setEmulatedReversedDepthViewportConfig(SPIRVToMSLConversionConfigura
+ 	id<MTLFunction> mtlFunc = func.getMTLFunction();
+ 	plDesc.vertexFunction = mtlFunc;
+ 	if ( !mtlFunc ) { return false; }
++	// HIGHBALL fragment-inputs: the fragment stage's conversion shares this config and gets no outputs, as before.
++	if (hbPadsOutputs) { shaderConfig.shaderOutputs.clear(); }
+ 
+ 	auto& funcRslts = func.shaderConversionResults;
+ 	plDesc.rasterizationEnabled = !funcRslts.isRasterizationDisabled;
+diff --git a/MoltenVKShaderConverter/MoltenVKShaderConverter/SPIRVToMSLConverter.cpp b/MoltenVKShaderConverter/MoltenVKShaderConverter/SPIRVToMSLConverter.cpp
+index 406f4f8..f52684f 100644
+--- a/MoltenVKShaderConverter/MoltenVKShaderConverter/SPIRVToMSLConverter.cpp
++++ b/MoltenVKShaderConverter/MoltenVKShaderConverter/SPIRVToMSLConverter.cpp
+@@ -200,6 +200,18 @@ MVK_PUBLIC_SYMBOL bool SPIRVToMSLConversionConfiguration::matches(const SPIRVToM
+ 		if (so.outIsUsedByShader && !containsMatching(other.shaderOutputs, so)) { return false; }
+ 	}
+ 
++	// HIGHBALL fragment-inputs: an output of the FLOAT32, INT32 or UINT32 format asks SPIRV-Cross to give the
++	// stage an output that the next stage reads and this one does not write (MVKPipeline.mm, under
++	// HB_MVK_LENIENT_INTERFACES=1). The loop above only checks that the cached library's used outputs are in the
++	// request, so a library converted without that output would serve a request that needs it, and Metal would
++	// refuse the pipeline again. Only that code sends those formats, so this changes nothing without the variable.
++	for (const auto& so : other.shaderOutputs) {
++		auto fmt = so.shaderVar.format;
++		bool isPadded = (fmt == MSL_SHADER_VARIABLE_FORMAT_FLOAT32 || fmt == MSL_SHADER_VARIABLE_FORMAT_INT32 ||
++						 fmt == MSL_SHADER_VARIABLE_FORMAT_UINT32);
++		if (isPadded && !containsMatching(shaderOutputs, so)) { return false; }
++	}
++
+     for (const auto& rb : resourceBindings) {
+         if (rb.resourceBinding.stage == options.entryPointStage &&
+ 			rb.outIsUsedByShader &&

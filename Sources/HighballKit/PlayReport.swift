@@ -80,6 +80,8 @@ public enum PlayReport {
             if !pin.arguments.isEmpty { lines.append("program arguments \(WineRunner.redactedForReport(pin.arguments).joined(separator: " "))") }
             for (k, v) in pin.environment.sorted(by: { $0.key < $1.key }) { lines.append("program \(k)=\(v)") }
         }
-        return lines.joined(separator: "\n")
+        // Variables and program arguments can hold paths, and this text goes into a public issue,
+        // so the account name is hidden here as in a bug report's log (highball#978).
+        return BugReport.redactHome(lines.joined(separator: "\n"))
     }
 }

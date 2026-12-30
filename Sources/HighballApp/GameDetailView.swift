@@ -80,9 +80,19 @@ struct GameDetailView: View {
         return state.runningSessions.first { $0.title == item.title && $0.bottleName == item.bottleName }
     }
     private var verdict: GamePageCopy.Verdict { GamePageCopy.verdict(entry, myChip: state.machineChip) }
+    /// Show the mode Play will sync, even before the first launch after a database update.
+    /// A program with its own mode launches with it, not with the fix's (BottleSettings.launchRenderer),
+    /// so the plan and the Mode for this game picker do not name the fix's mode for it.
+    private var recipeRenderer: Renderer? {
+        guard entry?.nativeVulkan != true, state.pin(for: item)?.renderer == nil else { return nil }
+        guard let recipe = fixRecipe else { return bottle?.settings.launchRenderer(for: entry) }
+        guard !recipe.isOptIn || bottle?.settings.recipes.contains(recipe.id) == true else { return nil }
+        return recipe.gameRenderer
+    }
     private var willDo: [GamePageCopy.WillDo] {
         GamePageCopy.willDo(entry, recipe: fixRecipe, applied: fixApplied, bottleRenderer: bottle?.settings.renderer ?? .dxvk,
                             explicit: (bottle?.settings.rendererExplicit ?? false) && fixRecipe?.isPreviewRoute != true, gameOverride: state.rendererOverride(for: item),
+                            recipeRenderer: recipeRenderer,
                             needsDirect3D12: item.installed && entry?.nativeVulkan != true && state.programNeedsDirect3D12(item))
     }
     private var engineName: String? { bottle.flatMap { state.engine(for: $0) }?.displayName }
@@ -95,7 +105,7 @@ struct GameDetailView: View {
     }
 
     /// What the ActiveUser task depends on: the Steam game's environment, whether its Steam runs,
-    /// and whether more than one account uses it.
+    /// and whether more than one account uses the Steams that hold the game (steamAccounts(for:)).
     private struct AccountWatch: Equatable {
         let bottle: String?
         let running: Bool
@@ -105,7 +115,7 @@ struct GameDetailView: View {
     private var accountWatch: AccountWatch {
         let name = item.source == .steam && item.steamAppID != nil ? item.bottleName : nil
         return AccountWatch(bottle: name, running: name.map { state.steamClients.contains($0) } ?? false,
-                            severalAccounts: name.map { (state.steamAccountsByBottle[$0]?.count ?? 0) > 1 } ?? false)
+                            severalAccounts: name != nil && state.steamAccounts(for: item).count > 1)
     }
 
     /// Who installed this Steam game, and whether Steam is signed in, or signed in last, to an
@@ -114,7 +124,8 @@ struct GameDetailView: View {
     private func accountNote(_ owners: SteamAccounts.Owners?) -> SteamAccounts.GameNote? {
         guard item.source == .steam, let name = item.bottleName, let read = activeUserRead, read.bottle == name else { return nil }
         return SteamAccounts.note(installedBy: state.steamInstaller(for: item),
-                                  accounts: state.steamAccountsByBottle[name] ?? [], activeUser: read.user,
+                                  accounts: state.steamAccountsByBottle[name] ?? [], known: state.steamAccounts(for: item),
+                                  activeUser: read.user,
                                   steamRunning: state.steamClients.contains(name),
                                   owners: owners?.reason == .unknown ? nil : owners?.accounts)
     }
@@ -220,8 +231,8 @@ struct GameDetailView: View {
         }
         // Which account Steam is signed in to, for accountNote. Only that is read here: the install
         // records and accounts are already in the app's state. Read with more than one account
-        // only, again every few seconds while Steam runs (switching accounts happens in Steam),
-        // and once more when it starts or quits.
+        // among the Steams holding the game only, again every few seconds while Steam runs
+        // (switching accounts happens in Steam), and once more when it starts or quits.
         .task(id: accountWatch) {
             let watch = accountWatch
             guard let name = watch.bottle, watch.severalAccounts,
@@ -380,7 +391,7 @@ struct GameDetailView: View {
             row(L("Source"), item.source == .steam ? "Steam" : item.source == .epic ? "Epic Games"
                 : item.source == .gog ? "GOG" : item.source == .battlenet ? "Battle.net" : L("Windows program"))
             let owners = state.steamOwners(for: item)
-            if let owners, (state.steamAccountsByBottle[item.bottleName ?? ""]?.count ?? 0) > 1 { steamAccountRow(owners) }
+            if let owners, state.steamAccounts(for: item).count > 1 { steamAccountRow(owners) }
             if let note = accountNote(owners) {
                 VStack(alignment: .leading, spacing: 6) {
                     row(L("Installed by"), note.installedBy.displayName)
@@ -941,7 +952,7 @@ struct GameDetailView: View {
             }
             if let held = GamePageCopy.rowRendererHeldBack(entry, bottleRenderer: bottle?.settings.renderer ?? .dxvk,
                                                            explicit: bottle?.settings.rendererExplicit ?? false,
-                                                           gameOverride: state.rendererOverride(for: item),
+                                                           gameOverride: state.rendererOverride(for: item) ?? recipeRenderer,
                                                            needsDirect3D12: item.installed && state.programNeedsDirect3D12(item)),
                let engine = bottle.flatMap({ state.engine(for: $0) }), held.availability(in: engine) == .available {
                 Button(String(format: L("Use %@ for this game"), GamePageCopy.plainName(held))) {
@@ -983,7 +994,7 @@ struct GameDetailView: View {
                 }
             }
             Divider()
-            Text(L("To play with the environment's own graphics mode instead, change it under Game settings below; Highball then leaves it alone for every game in that environment."))
+            Text(GamePageCopy.environmentModeWhy(fixMode: recipeRenderer))
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(.top, 8).frame(maxWidth: .infinity, alignment: .leading)
@@ -1003,7 +1014,8 @@ struct GameDetailView: View {
                                     Picker("", selection: Binding(
                                         get: { state.rendererOverride(for: item)?.rawValue ?? "" },
                                         set: { state.setRendererOverride(Renderer(rawValue: $0), for: item.id) })) {
-                                        Text(L("Environment's mode")).tag("")
+                                        Text(recipeRenderer.map { String(format: L("Game fix (%@)"), GamePageCopy.plainName($0)) }
+                                             ?? L("Environment's mode")).tag("")
                                         // Shipped modes, licence accepted or not: a pick that still
                                         // needs Apple's licence is asked for at Play (highball#138).
                                         ForEach(Renderer.allCases.filter { $0.availability(in: engine) != .notShipped }, id: \.self) { r in
@@ -1257,13 +1269,17 @@ struct GameDetailView: View {
     }
 
     /// Whose Steam game this is, by profile name, and why Highball thinks so; the menu sets it.
-    /// Shown with more than one account on its Steam, also when Highball has no sign of whose it is
-    /// (SteamAccounts.Owners), so the player can say.
+    /// Shown with more than one account among the Steams holding it (its own and its other
+    /// copies'), also when Highball has no sign of whose it is (SteamAccounts.Owners), so the
+    /// player can say.
     private func steamAccountRow(_ owners: SteamAccounts.Owners) -> some View {
-        // The accounts of this game's own Steam: another environment's are no answer here.
-        let accounts = state.steamAccountsByBottle[item.bottleName ?? ""] ?? []
+        // The accounts of the Steams that hold this game, its other copies' included: an account
+        // no copy's Steam has seen is no answer here.
+        let accounts = state.steamAccounts(for: item)
+        // Names from the same Steams as the menu and the Installed by row, so all three agree when
+        // a profile was renamed in an environment without a copy of the game.
         let names = owners.reason == .unknown ? [L("Any account")]
-            : owners.accounts.compactMap { state.steamAccountName($0) }.sorted()
+            : owners.accounts.compactMap { id in accounts.first { $0.id == id }?.displayName ?? state.steamAccountName(id) }.sorted()
         let why: String = switch owners.reason {
         case .chosen: L("set by you")
         case .installed: L("installed it")

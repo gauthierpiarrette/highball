@@ -53,6 +53,62 @@ public enum SteamRestart {
         window != .d3dmetal && rendererName(ofLive: live) == Renderer.d3dmetal.rawValue
     }
 
+    /// How Steam's window starts when no client runs in the environment.
+    public enum WindowStart: Equatable {
+        /// As any program starts: the environment's sync is already off.
+        case asIs
+        /// Steam starts with sync off. With `stop` the environment stops first, so its server
+        /// starts again with Steam. Without it no server runs, and Steam's start makes a new one.
+        case syncOff(stop: Bool)
+        /// A program runs in the environment, so its server stays and Steam joins it with its sync.
+        case joinsRunningProgram
+    }
+
+    /// Pure: how Steam's window starts with no client running. Steam's browser hangs under msync
+    /// and esync, and Wine fixes the mode when the environment's server starts, so opening the
+    /// window stops the environment and starts Steam with sync off. Without a look at what ran,
+    /// that stop ended a game started from its own shortcut, from GOG or Epic, or an installer
+    /// (highball#862), so it now happens only where nothing but Wine's plumbing runs. With a
+    /// program running, Steam joins the server as it is, since a window that hangs is better than
+    /// a game lost. With no server at all there is nothing to stop, and Steam's start makes a
+    /// server with sync off whatever else is found in the environment (a shell in its folder, a
+    /// process left over from a crash). `liveSync` is the running server's sync, nil when unknown.
+    /// A server already running without sync gives Steam what it needs, so there is nothing to tell.
+    public static func windowStart(sync: SyncMode, idle: Bool, serverRuns: Bool, liveSync: SyncMode?) -> WindowStart {
+        guard sync != SyncMode.none else { return .asIs }
+        if idle { return .syncOff(stop: true) }
+        guard serverRuns else { return .syncOff(stop: false) }
+        return liveSync == SyncMode.none ? .asIs : .joinsRunningProgram
+    }
+
+    /// Whether the processes leave an environment idle once the Steam client's own are set
+    /// aside (`ProcessTable.isIdle`), the `idle` `windowStart` takes. Steam's web helpers can
+    /// outlive the client by a moment, after `stopSteam` too. They work in Steam's folder, so
+    /// `ProcessTable.isIdle` counts them as a program, and a window restarted from D3DMetal would
+    /// then open under msync. They are Steam's own, not something a person started, and the cold
+    /// start always ended them with the environment.
+    ///
+    /// `prefix` and `serverDirectory` come in `ProcessTable.canonical` form, and the working
+    /// directories are put in that form before they are compared, as `ProcessTable.isIdle(prefix:)`
+    /// does. The kernel reports a working directory with every link resolved, the server's as
+    /// `/private/tmp/.wine-501/...`, while the canonical server directory reads `/tmp/.wine-501/...`,
+    /// so compared as reported a running server would count as a program. Canonical form resolves
+    /// links on disk, so a directory that no longer exists keeps the form it was given and counts
+    /// as a program, the side that stops nothing.
+    static func isIdle(apartFromClient processes: [ProcessFacts], prefix: String, serverDirectory: String?) -> Bool {
+        let others = processes.filter { !isClientProcess(argv0: $0.arguments.first ?? "") }
+        return ProcessTable.isIdle(workingDirectories: others.compactMap(\.workingDirectory).map(ProcessTable.canonical),
+                                   prefix: prefix, serverDirectory: serverDirectory)
+    }
+
+    /// `isIdle(apartFromClient:)` for what runs in `prefix` now, with the prefix and the server
+    /// directory put in canonical form as the app passes them. The server directory is an
+    /// argument so a test can stand a process in a folder of its own rather than in Wine's.
+    static func isIdleApartFromClient(inPrefix prefix: URL, serverDirectory: URL?) -> Bool {
+        isIdle(apartFromClient: ProcessTable.facts(ofPrefix: prefix), prefix: ProcessTable.canonical(prefix.path),
+               serverDirectory: serverDirectory.map { ProcessTable.canonical($0.path) })
+    }
+
     /// What became of the running client before a launch.
     public enum Outcome: Equatable {
         /// No client runs; the launch cold-starts one with its own environment.
@@ -157,7 +213,7 @@ public enum SteamRestart {
 }
 
 extension WineRunner {
-    private static func steamClients(in prefixes: [URL]) -> [URL: [(pid: pid_t, environment: [String: String])]] {
+    private static func steamClients(in prefixes: [URL]) -> [URL: [ProcessTable.Match]] {
         ProcessTable.matchingProcesses(in: prefixes) { $0.map(isSteamExecutable) == true }
     }
 
@@ -178,12 +234,17 @@ extension WineRunner {
 
     /// Whether a Steam game is running in the bottle: a prefix process working inside a
     /// steamapps/common folder. Sessions the app started are a subset; a game launched from
-    /// the Steam window itself counts too.
+    /// the Steam window itself counts too. Steam's own programs do not: Wine moves a process
+    /// into a folder it lists, so Steam reading a game's folder worked there for a moment and
+    /// could keep a client with the wrong environment or refuse Quit (SessionWatch.isSteamGameProcess).
     public func steamGameIsRunning() -> Bool {
-        ProcessTable.processes(ofPrefix: bottle.url).contains { pid in
-            guard let cwd = ProcessTable.workingDirectory(of: pid) else { return false }
-            return cwd.range(of: "/steamapps/common/", options: .caseInsensitive) != nil
-        }
+        ProcessTable.facts(ofPrefix: bottle.url).contains(where: SessionWatch.isSteamGameProcess)
+    }
+
+    /// Whether nothing but Wine's plumbing and what is left of a Steam client runs in the bottle,
+    /// so Steam's window may stop the environment to start without sync (`SteamRestart.windowStart`).
+    public func isIdleApartFromSteamClient() -> Bool {
+        SteamRestart.isIdleApartFromClient(inPrefix: bottle.url, serverDirectory: ProcessTable.serverDirectory(forPrefix: bottle.url))
     }
 
     /// Whether the running Steam client can serve a launch with `renderer`, restarting it when
@@ -215,7 +276,7 @@ extension WineRunner {
     /// with a fix that changes the launch environment (measured on an M4, 2026-10-06).
     public func stopSteam() async throws {
         guard steamIsRunning() else { return }
-        let steam = bottle.driveC.appending(path: "Program Files (x86)/Steam/steam.exe")
+        let steam = SteamLibrary.steamExecutable(of: bottle)
         _ = try? await run([steam.path, "-shutdown"], renderer: nil, label: "steam-shutdown")
         for _ in 0..<300 where runningSteamEnvironment() != nil { try await Task.sleep(for: .milliseconds(100)) }
         guard runningSteamEnvironment() != nil else { return }

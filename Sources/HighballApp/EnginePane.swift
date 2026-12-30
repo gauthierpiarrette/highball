@@ -79,6 +79,10 @@ struct EnginePane: View {
             } message: { target in
                 Text(String(format: L("No environment uses %@. Highball can download it again if a game needs it."), target.id))
             }
+        } else if let missing = state.homeUnavailable {
+            // The engines are on a drive that is not connected, not missing (#24).
+            ContentUnavailableView(L("Your Highball folder is not connected"), systemImage: "externaldrive.badge.questionmark",
+                                   description: Text(String(format: L("Highball keeps its engines and environments in %@, and that location is not available right now. Connect the drive and relaunch, or go back to the default location on this Mac."), missing.path)))
         } else {
             ContentUnavailableView(L("No engine installed"), systemImage: "gearshape.2",
                                    description: Text(L("Finish setup in the main Highball window to run Windows games.")))

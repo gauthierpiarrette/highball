@@ -79,4 +79,48 @@ final class PinOwnershipTests: XCTestCase {
     func testForwardSlashesAndCaseDoNotMatter() {
         XCTAssertEqual(Bottle.pin(owning: "c:/program files/rockstar games/launcher/RockstarService.exe", in: [steam, rockstar])?.name, "Rockstar Launcher")
     }
+
+    /// A pin on another program in the same folder, with a longer path, used to own steam.exe, and `bottle ps` then
+    /// judged Steam against the environment's msync instead of the Steam pin's sync off (2026-12-26).
+    func testTheProgramsOwnPinWinsInASharedFolder() {
+        let uninstall = Pin(name: "Steam uninstaller", path: "Program Files (x86)/Steam/uninstall.exe", arguments: [], environment: [:], renderer: nil)
+        for pins in [[steam, uninstall], [uninstall, steam]] {
+            XCTAssertEqual(Bottle.pin(owning: "C:\\Program Files (x86)\\Steam\\steam.exe", in: pins)?.name, "Steam")
+            XCTAssertEqual(Bottle.pin(owning: "C:\\Program Files (x86)\\Steam\\uninstall.exe", in: pins)?.name, "Steam uninstaller")
+            XCTAssertEqual(Bottle.pin(owning: "c:/program files (x86)/steam/STEAM.EXE", in: pins)?.name, "Steam")
+            XCTAssertEqual(Bottle.pin(owning: "\\\\?\\C:\\Program Files (x86)\\Steam\\steam.exe", in: pins)?.name, "Steam")
+            // The Mac path `highball run` starts it from.
+            XCTAssertEqual(Bottle.pin(owning: "/Users/a/Highball/bottles/b/drive_c/Program Files (x86)/Steam/steam.exe", in: pins)?.name, "Steam")
+        }
+    }
+
+    /// A helper is no pin's own program, and any pin of its folder can have started it, so `bottle ps` judges it
+    /// against each of them, in pin order. Before, the longer path won, and steamwebhelper.exe was judged against the
+    /// uninstaller pin, without the Steam pin's sync off.
+    func testAHelperInASharedFolderBelongsToEveryPinThere() {
+        let uninstall = Pin(name: "Steam uninstaller", path: "Program Files (x86)/Steam/uninstall.exe", arguments: [], environment: [:], renderer: nil)
+        let helper = "C:\\Program Files (x86)\\Steam\\bin\\cef\\cef.win7x64\\steamwebhelper.exe"
+        XCTAssertEqual(Bottle.pins(owning: helper, in: [uninstall, steam, rockstar]).map(\.name), ["Steam uninstaller", "Steam"])
+        XCTAssertEqual(Bottle.pins(owning: helper, in: [steam, uninstall]).map(\.name), ["Steam", "Steam uninstaller"])
+        XCTAssertEqual(Bottle.pins(owning: "C:\\Program Files (x86)\\Steam\\steam.exe", in: [uninstall, steam]).map(\.name), ["Steam"])
+        XCTAssertEqual(Bottle.pins(owning: "C:\\windows\\system32\\services.exe", in: [uninstall, steam]).map(\.name), [])
+    }
+
+    /// A pin whose path only ends another program's path is not that program: C:\Steam\steam.exe is not
+    /// C:\Program Files (x86)\Steam\steam.exe, so the pin whose folder holds it keeps it.
+    func testTheProgramIsMatchedFromTheDrivesRoot() {
+        let uninstall = Pin(name: "Steam uninstaller", path: "Program Files (x86)/Steam/uninstall.exe", arguments: [], environment: [:], renderer: nil)
+        let rootSteam = Pin(name: "C Steam", path: "Steam/steam.exe", arguments: [], environment: [:], renderer: nil)
+        XCTAssertEqual(Bottle.pins(owning: "C:\\Program Files (x86)\\Steam\\steam.exe", in: [rootSteam, uninstall]).map(\.name), ["Steam uninstaller"])
+        XCTAssertEqual(Bottle.pin(owning: "C:\\Steam\\steam.exe", in: [uninstall, rootSteam])?.name, "C Steam")
+    }
+
+    /// Nested pins: the deepest folder owns what runs inside it, even when a pin higher up has a longer path.
+    func testTheDeepestFolderOwnsAHelper() {
+        let game = Pin(name: "Game", path: "Program Files (x86)/Steam/steamapps/common/G/g.exe", arguments: [], environment: [:], renderer: .dxvk)
+        let long = Pin(name: "Long", path: "Program Files (x86)/Steam/a-tool-whose-name-is-longer-than-the-game-path.exe", arguments: [], environment: [:], renderer: nil)
+        XCTAssertEqual(Bottle.pin(owning: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\G\\crashpad.exe", in: [long, steam, game])?.name, "Game")
+        XCTAssertEqual(Bottle.pin(owning: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\G\\g.exe", in: [long, game, steam])?.name, "Game")
+        XCTAssertEqual(Bottle.pin(owning: "C:\\Program Files (x86)\\Steam\\steam.exe", in: [long, game, steam])?.name, "Steam")
+    }
 }
