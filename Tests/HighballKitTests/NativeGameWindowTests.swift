@@ -71,6 +71,55 @@ extension NativeGameWindowTests {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: prefix.path).isEmpty)
     }
 
+    func testRegistryCleanupFailureStillLaunchesAndRetriesOnNextStart() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        let prefix = root.appending(path: "prefix")
+        try fm.createDirectory(at: prefix, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let manifestURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appending(path: "spike/engine-manifest.json")
+        var manifest = try EngineManifest.load(from: manifestURL)
+        manifest.nativeGameWindow = false
+        let engine = InstalledEngine(manifest: manifest, root: root)
+        try fm.createDirectory(at: engine.wineBinary.deletingLastPathComponent(), withIntermediateDirectories: true)
+        // The first query has unparseable output. On retry reg.exe reports the value is absent.
+        let wine = """
+        #!/bin/sh
+        if [ "$1" = reg ] && [ "$2" = query ] && [ "$5" = NativeGameWindow ]; then
+            if [ -f "$WINEPREFIX/queried" ]; then exit 1; fi
+            touch "$WINEPREFIX/queried"
+            echo 'unexpected registry output'
+        elif [ "$1" = Game.exe ]; then
+            echo game-started
+        fi
+        """
+        try wine.write(to: engine.wineBinary, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: engine.wineBinary.path)
+        let registry = WindowRegistry()
+        try await NativeWindowSettings().set(.native, executable: "Game.exe", prefix: prefix) {
+            try await registry.command($0)
+        }
+
+        let bottle = Bottle(url: prefix, settings: BottleSettings(name: "test", engineID: engine.id))
+        let runner = WineRunner(paths: HighballPaths(home: root), engine: engine, bottle: bottle)
+        let exe = prefix.appending(path: "Game.exe")
+        let ledger = prefix.appending(path: ".highball-native-window-settings.json")
+        let original = try Data(contentsOf: ledger)
+        let first = try await runner.start(exe, renderer: .wined3d, program: "Game.exe")
+        let log = try String(contentsOf: first.log, encoding: .utf8)
+        XCTAssertEqual(first.exitStatus, 0)
+        XCTAssertTrue(log.contains("Could not clean up native game settings"))
+        XCTAssertTrue(log.contains("game-started"))
+        XCTAssertEqual(try Data(contentsOf: ledger), original)
+
+        let second = try await runner.start(exe, renderer: .wined3d, program: "Game.exe")
+        XCTAssertEqual(second.exitStatus, 0)
+        XCTAssertTrue(try String(contentsOf: second.log, encoding: .utf8).contains("game-started"))
+        XCTAssertFalse(fm.fileExists(atPath: ledger.path))
+    }
+
     func testLegacyResetDeletesOnlyTheChosenValueAndRepeatedResetSucceeds() async throws {
         let prefix = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: prefix, withIntermediateDirectories: false)
